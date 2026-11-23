@@ -246,10 +246,40 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// Parse "fa", "fc 08", "fc,08" or "0xfc 0x08". Anything else is an error: silently dropping
+/// characters would send different bytes than the user typed.
 fn parse_hex(s: &str) -> Result<Vec<u8>> {
-    let clean: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    if !clean.len().is_multiple_of(2) {
-        bail!("odd number of hex digits");
+    let mut out = Vec::new();
+    for tok in s.split(|c: char| c.is_whitespace() || c == ',' || c == ':').filter(|t| !t.is_empty()) {
+        let tok = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
+        if tok.is_empty() || !tok.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("invalid hex '{tok}'");
+        }
+        if !tok.len().is_multiple_of(2) {
+            bail!("odd number of hex digits in '{tok}'");
+        }
+        for i in (0..tok.len()).step_by(2) {
+            out.push(u8::from_str_radix(&tok[i..i + 2], 16)?);
+        }
     }
-    (0..clean.len()).step_by(2).map(|i| Ok(u8::from_str_radix(&clean[i..i + 2], 16)?)).collect()
+    if out.is_empty() {
+        bail!("no bytes given");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn hex_parsing() {
+        assert_eq!(parse_hex("fa").unwrap(), vec![0xFA]);
+        assert_eq!(parse_hex("fc 08").unwrap(), vec![0xFC, 0x08]);
+        assert_eq!(parse_hex("0xfc,0x08").unwrap(), vec![0xFC, 0x08]);
+        assert_eq!(parse_hex("fc08").unwrap(), vec![0xFC, 0x08]);
+        assert!(parse_hex("fz").is_err());
+        assert!(parse_hex("f").is_err());
+        assert!(parse_hex("").is_err());
+    }
 }

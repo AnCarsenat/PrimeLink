@@ -155,7 +155,7 @@ pub fn info_strings(msg: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     for start in 0..2 {
         let mut cur = String::new();
-        for c in body[start.min(body.len())..].chunks_exact(2) {
+        for c in body[start.min(body.len())..].as_chunks::<2>().0 {
             let u = u16::from_le_bytes([c[0], c[1]]);
             match char::from_u32(u as u32) {
                 // Restrict to Latin scripts: binary fields otherwise decode as CJK.

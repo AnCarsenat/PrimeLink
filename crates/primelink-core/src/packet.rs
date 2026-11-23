@@ -62,7 +62,13 @@ pub fn recv_message(t: &mut dyn Transport, expect: Expect, timeout: Duration) ->
         Expect::Header => None,
     };
     loop {
-        let report = timeout_err(t.read_report(timeout)?)?;
+        let report = match t.read_report(timeout)? {
+            Some(r) => r,
+            // Header-less reply whose length is a multiple of 63: no short report marks the
+            // end, so silence does. Return what arrived instead of dropping it.
+            None if expected == Some(usize::MAX) && !out.is_empty() => return Ok(out),
+            None => return timeout_err(None),
+        };
         if report.is_empty() {
             continue;
         }
@@ -141,6 +147,42 @@ mod tests {
         }
         let got = recv_message(&mut t, Expect::Header, Duration::from_secs(1)).unwrap();
         assert_eq!(got, msg);
+    }
+
+    #[test]
+    fn headerless_reply_ending_on_report_boundary() {
+        let mut t = MockTransport::default();
+        let mut r = vec![0u8, 0xAB, 0x00]; // no 0x01 at offset 1: not a standard header
+        r.resize(64, 0x11);
+        t.to_read.push_back(r);
+        let got = recv_message(&mut t, Expect::Header, Duration::from_millis(10)).unwrap();
+        assert_eq!(got.len(), 63);
+        assert_eq!(got[0], 0xAB);
+    }
+
+    #[test]
+    fn first_report_shorter_than_header() {
+        let mut t = MockTransport::default();
+        t.to_read.push_back(vec![0, 0xF9, 0x01]);
+        assert_eq!(recv_message(&mut t, Expect::Header, Duration::from_millis(10)).unwrap(), vec![0xF9, 0x01]);
+    }
+
+    #[test]
+    fn sequence_wraps_skipping_ff() {
+        let mut t = MockTransport::default();
+        let body = vec![0x5Au8; 63 * 300]; // > 255 reports
+        let msg = with_header(0xF7, &body);
+        send_message(&mut t, &msg).unwrap();
+        assert!(t.written.iter().all(|r| r[0] != 0xFF));
+        assert_eq!(t.written[255][0], 0); // after 0xFE comes 0x00
+        // The receiver accepts the same numbering.
+        let mut rx = MockTransport::default();
+        rx.to_read.extend(t.written.iter().map(|r| {
+            let mut r = r.clone();
+            r.resize(64, 0);
+            r
+        }));
+        assert_eq!(recv_message(&mut rx, Expect::Header, Duration::from_millis(10)).unwrap(), msg);
     }
 
     #[test]

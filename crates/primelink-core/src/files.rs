@@ -147,7 +147,7 @@ impl PrimeFile {
         if d.starts_with(&[0xFF, 0xFE]) {
             d = &d[2..];
         }
-        let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
 
@@ -172,7 +172,7 @@ pub(crate) fn utf16le(s: &str) -> Vec<u8> {
 }
 
 pub(crate) fn from_utf16le(b: &[u8]) -> String {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units)
 }
 

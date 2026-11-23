@@ -3,6 +3,7 @@ name = "primelink-fs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "FUSE view of an HP Prime calculator"
 
 # Linux only: on other targets the crate compiles to nothing.

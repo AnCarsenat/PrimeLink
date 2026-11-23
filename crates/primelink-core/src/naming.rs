@@ -33,7 +33,7 @@ pub fn decode_text(data: &[u8]) -> Option<String> {
     if !d.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let s = String::from_utf16(&units).ok()?;
     let s = s.trim_end_matches('\0');
     if s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
@@ -48,8 +48,24 @@ fn encode_text(utf8: &[u8]) -> Option<Vec<u8>> {
     Some(s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect())
 }
 
+/// Make an object name safe as a file name on every OS. Names come from the calculator, so a
+/// buggy or malicious one must not be able to write outside the target folder ("../x",
+/// "a\\b" on Windows) or hit names Windows refuses (CON, "a:b", trailing dot).
 fn safe(name: &str) -> String {
-    name.chars().map(|c| if c == '/' || c == '\0' { '_' } else { c }).collect()
+    const BAD: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+    let mut s: String = name.chars().map(|c| if BAD.contains(&c) || c.is_control() { '_' } else { c }).collect();
+    if s.ends_with('.') || s.ends_with(' ') {
+        s.push('_');
+    }
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if s.is_empty() || s.starts_with('.') && s.trim_start_matches('.').is_empty() || RESERVED.contains(&stem.as_str()) {
+        s.insert(0, '_');
+    }
+    s
 }
 
 /// Object from the calculator -> (folder, file name, file bytes).
@@ -265,6 +281,20 @@ mod tests {
         assert!(!may_create(PROGRAMS, "notes.txt"));
         assert!(!may_create(VARIABLES, "random.doc"));
         assert!(!is_scratch_name("Todo.txt"));
+    }
+
+    #[test]
+    fn hostile_names_stay_inside_backup_folder() {
+        let tmp = std::env::temp_dir().join(format!("primelink-hostile-{}", std::process::id()));
+        for name in ["../../evil", "..", ".", "", "a\\..\\..\\b", "CON", "x:y", "dots..."] {
+            let f = PrimeFile::new(name, FileType::Program, vec![0xFF, 0x00, 0x01]); // binary: no extension added
+            let p = save_tree(&f, &tmp).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            let parent = p.parent().unwrap();
+            assert_eq!(parent, tmp.join("Programs"), "{name:?} -> {}", p.display());
+            let file = p.file_name().unwrap().to_str().unwrap();
+            assert!(!file.contains(['/', '\\', ':']) && file != "." && file != "..", "{file:?}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

@@ -15,6 +15,9 @@
 > Editor saves work: temp files (dotfiles, `~`, `.swp`, Qt's `NAME.ppl.XXXXXX`) stay local
 > until renamed onto a real name, which sends the file. Other names in the wrong folder are
 > refused (`EINVAL`). Objects on the calculator can't be deleted or renamed (protocol unknown).
+> Files are sent on close; an empty buffer is only sent on the final close, because shells
+> close a freshly created file once before writing to it. A failed send keeps the file
+> marked changed so the next close/fsync retries. Files over 32 MiB are refused (`EFBIG`).
 > Not yet: Places entry, GUI auto-mount, re-reading after an unplug. Notes are treated as
 > plain UTF-16 text; the Prime's rich-text formatting, if stored in the payload, is unverified.
 

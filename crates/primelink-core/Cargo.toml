@@ -3,6 +3,7 @@ name = "primelink-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "USB protocol library for the HP Prime graphing calculator"
 
 [dependencies]

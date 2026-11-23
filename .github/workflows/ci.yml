@@ -14,12 +14,18 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            test: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            test: true
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-13
+            test: true
+          # Intel Macs: cross-compiled on the Apple Silicon runner (the macos-13 Intel image is
+          # retired). Tests can't run natively there, so only build.
+          - os: macos-latest
             target: x86_64-apple-darwin
+            test: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +40,8 @@ jobs:
           sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
-      - run: cargo test --workspace --target ${{ matrix.target }}
+      - if: matrix.test
+        run: cargo test --workspace --target ${{ matrix.target }}
       - run: cargo build --release --workspace --target ${{ matrix.target }}
       - name: Package
         shell: bash

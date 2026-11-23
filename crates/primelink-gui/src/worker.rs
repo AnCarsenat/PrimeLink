@@ -25,6 +25,10 @@ pub enum Event {
     Files(Vec<PrimeFile>),
     /// An object now on the calculator (after a send), to update the list without re-reading.
     Sent(PrimeFile),
+    /// Objects read so far during a full read (list or backup).
+    Progress(usize),
+    /// A request finished successfully; shown as a notification.
+    Done(String),
     Status(String),
     Error(String),
     Busy(bool),
@@ -40,21 +44,40 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
         // PRIMELINK_FAKE=1: simulated calculator, for trying the GUI without hardware.
         let fake = std::env::var_os("PRIMELINK_FAKE").is_some();
         if fake {
-            let info = DeviceInfo { path: "fake".into(), vid: 0, pid: 0, serial: None, product: Some("fake".into()) };
+            let info = DeviceInfo {
+                path: "fake".into(),
+                vid: 0,
+                pid: 0,
+                serial: None,
+                product: Some("fake".into()),
+            };
             let c = Calculator::with_transport(Box::new(primelink_core::fake::FakeCalc::new()));
             calc = Some((info.clone(), c));
             send(Event::Connected(info));
         }
+        // Last open error, so a persistent failure (e.g. missing udev rule) is reported once.
+        let mut last_open_error: Option<String> = None;
         loop {
             // Hot-plug polling.
-            let found = if fake { vec![] } else { Calculator::find().unwrap_or_default() };
+            let found = if fake {
+                vec![]
+            } else {
+                Calculator::find().unwrap_or_default()
+            };
             match (&calc, found.first()) {
                 (None, Some(info)) => match Calculator::open(info) {
                     Ok(c) => {
+                        last_open_error = None;
                         calc = Some((info.clone(), c));
                         send(Event::Connected(info.clone()));
                     }
-                    Err(e) => send(Event::Error(e.to_string())),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if last_open_error.as_ref() != Some(&msg) {
+                            send(Event::Error(msg.clone()));
+                            last_open_error = Some(msg);
+                        }
+                    }
                 },
                 (Some((cur, _)), first) if !fake && first.map(|f| &f.path) != Some(&cur.path) => {
                     calc = None;
@@ -83,35 +106,57 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
 }
 
 fn read_all(c: &mut Calculator, send: &dyn Fn(Event)) -> primelink_core::Result<Vec<PrimeFile>> {
-    c.timeout = Duration::from_secs(15);
-    let r = c.backup(|f| send(Event::Status(format!("Reading {}…", f.disk_name()))));
-    c.timeout = Duration::from_secs(8);
+    let previous = c.timeout;
+    c.timeout = previous.max(Duration::from_secs(15));
+    let mut n = 0;
+    let r = c.backup(|f| {
+        n += 1;
+        send(Event::Progress(n));
+        send(Event::Status(format!("Reading {}…", f.disk_name())));
+    });
+    c.timeout = previous;
     r
 }
 
 fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_core::Result<()> {
     match req {
         Request::Info => send(Event::Info(c.info()?.strings)),
-        Request::Screenshot => send(Event::Screenshot(c.screenshot(ScreenshotFormat::default())?)),
+        Request::Screenshot => send(Event::Screenshot(
+            c.screenshot(ScreenshotFormat::default())?,
+        )),
         Request::List => {
             let files = read_all(c, send)?;
-            send(Event::Status(format!("{} objects on the calculator", files.len())));
+            send(Event::Status(format!(
+                "{} objects on the calculator",
+                files.len()
+            )));
             send(Event::Files(files));
         }
         Request::Push(paths) => {
             let n = paths.len();
-            for p in paths {
-                let f = PrimeFile::load(&p)?;
-                send(Event::Status(format!("Sending {}…", f.disk_name())));
-                c.push(&f)?;
-                send(Event::Sent(f));
+            for (i, p) in paths.iter().enumerate() {
+                let result = PrimeFile::load(p).and_then(|f| {
+                    send(Event::Status(format!("Sending {}…", f.disk_name())));
+                    c.push(&f)?;
+                    send(Event::Sent(f));
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    let name = p.file_name().map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned());
+                    return Err(primelink_core::Error::File(format!(
+                        "{name}: {e} ({i} of {n} sent before this, the rest were skipped)"
+                    )));
+                }
             }
-            send(Event::Status(format!("Sent {n} file{}", if n == 1 { "" } else { "s" })));
+            send(Event::Done(format!(
+                "Sent {n} file{}",
+                if n == 1 { "" } else { "s" }
+            )));
         }
         Request::PushFile(f) => {
             send(Event::Status(format!("Sending {}…", f.disk_name())));
             c.push(&f)?;
-            send(Event::Status(format!("Sent {}", f.disk_name())));
+            send(Event::Done(format!("Sent {}", f.disk_name())));
             send(Event::Sent(f));
         }
         Request::Backup(dir) => {
@@ -119,7 +164,11 @@ fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_c
             for f in &files {
                 naming::save_tree(f, &dir)?;
             }
-            send(Event::Status(format!("Backed up {} objects to {}", files.len(), dir.display())));
+            send(Event::Done(format!(
+                "Backed up {} objects to {}",
+                files.len(),
+                dir.display()
+            )));
             send(Event::Files(files));
         }
         Request::SetTime => {
@@ -133,7 +182,10 @@ fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_c
                 minute: n.minute() as u8,
                 second: n.second() as u8,
             })?;
-            send(Event::Status(format!("Clock set to {}", n.format("%Y-%m-%d %H:%M:%S"))));
+            send(Event::Done(format!(
+                "Clock set to {}",
+                n.format("%Y-%m-%d %H:%M:%S")
+            )));
         }
     }
     Ok(())

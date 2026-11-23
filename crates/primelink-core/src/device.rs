@@ -29,6 +29,10 @@ pub struct Calculator {
     t: Box<dyn Transport>,
     /// Screenshots and backups can take several seconds before the first report.
     pub timeout: Duration,
+    /// A previous exchange ended early (error, timeout), so reports from its reply may still
+    /// arrive. They are drained before the next command, otherwise they would be read as the
+    /// next reply (wrong data or "out of sequence" errors).
+    stale: bool,
 }
 
 impl Calculator {
@@ -64,15 +68,35 @@ impl Calculator {
     }
 
     pub fn with_transport(t: Box<dyn Transport>) -> Self {
-        Self { t, timeout: Duration::from_secs(8) }
+        Self { t, timeout: Duration::from_secs(8), stale: false }
     }
 
     fn send(&mut self, msg: &[u8]) -> Result<()> {
+        if self.stale {
+            self.drain()?;
+        }
         send_message(self.t.as_mut(), msg)
     }
 
     fn recv(&mut self, expect: Expect) -> Result<Vec<u8>> {
-        recv_message(self.t.as_mut(), expect, self.timeout)
+        let r = recv_message(self.t.as_mut(), expect, self.timeout);
+        if r.is_err() {
+            self.stale = true;
+        }
+        r
+    }
+
+    /// Discard reports left over from an interrupted reply.
+    fn drain(&mut self) -> Result<()> {
+        let mut n = 0;
+        while n < 100_000 && self.t.read_report(Duration::from_millis(50))?.is_some() {
+            n += 1;
+        }
+        if n > 0 {
+            log::debug!("drained {n} stale reports");
+        }
+        self.stale = false;
+        Ok(())
     }
 
     pub fn check_ready(&mut self) -> Result<Vec<u8>> {
@@ -99,7 +123,7 @@ impl Calculator {
         // The calc answers with a short status; libhpcalcs only drains it.
         match self.recv(Expect::Fixed(1)) {
             Ok(r) => log::debug!("push status: {r:02x?}"),
-            Err(Error::Timeout) => log::warn!("no status after push (may still have succeeded)"),
+            Err(Error::Timeout) => log::warn!("no status after push (may still have succeeded)"), // marked stale
             Err(e) => return Err(e),
         }
         Ok(())
@@ -121,7 +145,7 @@ impl Calculator {
                 Ok(m) => m,
                 // No explicit end marker seen on some firmware: a quiet line after at least
                 // one file means the transfer is over.
-                Err(Error::Timeout) if !files.is_empty() => break,
+                Err(Error::Timeout) if !files.is_empty() => break, // `recv` marked the line stale
                 Err(e) => return Err(e),
             };
             match p::decode_file(msg)? {
@@ -180,6 +204,18 @@ mod tests {
                 r
             })
             .collect()
+    }
+
+    #[test]
+    fn stale_reports_are_drained_after_error() {
+        let mock = Arc::new(Mutex::new(MockTransport::default()));
+        // A reply that breaks off (out of sequence), followed by leftovers of the same reply.
+        mock.lock().unwrap().to_read.extend([vec![0x05, 0xAA], vec![0x06, 0xBB], vec![0x07, 0xCC]]);
+        let mut calc = Calculator::with_transport(Box::new(Shared(mock.clone())));
+        assert!(calc.check_ready().is_err());
+        // Next command must not read the leftovers: they are drained first.
+        calc.send_key(1).unwrap();
+        assert!(mock.lock().unwrap().to_read.is_empty());
     }
 
     #[test]

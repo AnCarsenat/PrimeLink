@@ -39,6 +39,9 @@ const INO_INFO: u64 = 2;
 const INO_SHOT: u64 = 3;
 const INO_DIR0: u64 = 10;
 const INO_FILE0: u64 = 1000;
+/// Largest file accepted. Calculator objects are far smaller; this stops a stray seek+write
+/// or truncate from allocating gigabytes in memory.
+const MAX_FILE: u64 = 32 * 1024 * 1024;
 
 struct Entry {
     dir: usize,
@@ -184,16 +187,23 @@ impl State {
             return Ok(());
         }
         let Some(file) = view::from_file(e.dir, &e.name, &e.data) else {
+            if !e.data.is_empty() && !view::is_scratch_name(&e.name) && view::may_create(e.dir, &e.name) {
+                // A real name whose content can't be converted (e.g. a .ppl that isn't UTF-8):
+                // report it instead of silently keeping it local.
+                log::error!("not sent: {} is not valid UTF-8 text", e.name);
+                return Err(Errno::EINVAL);
+            }
             return Ok(()); // scratch file, stays local
         };
-        e.dirty = false;
         let name = e.name.clone();
+        // Stays dirty if sending fails, so the next flush/close/fsync retries.
         self.calc.push(&file).map_err(|err| {
             log::error!("sending {name} failed: {err}");
             Errno::EIO
         })?;
         log::info!("sent {name}");
         if let Some(e) = self.entries[idx].as_mut() {
+            e.dirty = false;
             e.on_calc = true;
         }
         Ok(())
@@ -243,6 +253,9 @@ impl Filesystem for PrimeFs {
     ) {
         let mut st = self.st.lock().unwrap();
         if let Some(size) = size {
+            if size > MAX_FILE {
+                return reply.error(Errno::EFBIG);
+            }
             match st.entry_mut(ino.0) {
                 Some(e) => {
                     e.data.resize(size as usize, 0);
@@ -306,6 +319,9 @@ impl Filesystem for PrimeFs {
     ) {
         let mut st = self.st.lock().unwrap();
         let Some(e) = st.entry_mut(ino.0) else { return reply.error(Errno::EACCES) };
+        if offset.saturating_add(data.len() as u64) > MAX_FILE {
+            return reply.error(Errno::EFBIG);
+        }
         let off = offset as usize;
         if e.data.len() < off + data.len() {
             e.data.resize(off + data.len(), 0);
@@ -349,7 +365,16 @@ impl Filesystem for PrimeFs {
     }
 
     fn flush(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _lo: LockOwner, reply: ReplyEmpty) {
-        match self.st.lock().unwrap().push_ino(ino.0) {
+        // flush runs on every close(), including the extra close a shell does right after
+        // creating a file (`echo x > f` opens, dups, closes): the buffer is still empty then.
+        // Sending it would put an empty object on the calculator, overwriting the real one.
+        // Empty buffers are sent on the final close (release) instead, which also covers a
+        // deliberate truncation.
+        let mut st = self.st.lock().unwrap();
+        if st.entry(ino.0).is_some_and(|e| e.data.is_empty()) {
+            return reply.ok();
+        }
+        match st.push_ino(ino.0) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(e),
         }
@@ -397,9 +422,12 @@ impl Filesystem for PrimeFs {
         name: &OsStr,
         newparent: INodeNo,
         newname: &OsStr,
-        _flags: RenameFlags,
+        flags: RenameFlags,
         reply: ReplyEmpty,
     ) {
+        if flags.contains(RenameFlags::RENAME_EXCHANGE) || flags.contains(RenameFlags::RENAME_WHITEOUT) {
+            return reply.error(Errno::EINVAL);
+        }
         let mut st = self.st.lock().unwrap();
         let (Some(name), Some(newname)) = (name.to_str(), newname.to_str()) else { return reply.error(Errno::EINVAL) };
         let (Some(dir), Some(newdir)) = (dir_index(parent.0), dir_index(newparent.0)) else {
@@ -409,6 +437,9 @@ impl Filesystem for PrimeFs {
         if st.entries[src].as_ref().is_some_and(|e| e.on_calc) {
             // Renaming would need deleting the old object on the calculator.
             return reply.error(Errno::EPERM);
+        }
+        if flags.contains(RenameFlags::RENAME_NOREPLACE) && st.find(newdir, newname).is_some_and(|d| d != src) {
+            return reply.error(Errno::EEXIST);
         }
         let mut moved = st.entries[src].take().expect("found above");
         moved.dir = newdir;
@@ -466,5 +497,67 @@ impl Filesystem for PrimeFs {
             }
         }
         reply.ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use primelink_core::transport::Transport;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// Transport that fails writes while `broken` is set, otherwise acts like a calculator
+    /// that acknowledges every message.
+    struct Flaky(Arc<AtomicBool>, std::collections::VecDeque<Vec<u8>>);
+    impl Transport for Flaky {
+        fn write_report(&mut self, _d: &[u8]) -> primelink_core::Result<()> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err(primelink_core::Error::Usb("cable pulled".into()));
+            }
+            self.1.push_back(vec![0, 0x01]);
+            Ok(())
+        }
+        fn read_report(&mut self, _t: Duration) -> primelink_core::Result<Option<Vec<u8>>> {
+            Ok(self.1.pop_front())
+        }
+    }
+
+    fn state(broken: Arc<AtomicBool>) -> State {
+        State {
+            calc: Calculator::with_transport(Box::new(Flaky(broken, Default::default()))),
+            entries: Vec::new(),
+            info: Vec::new(),
+            screenshot: Vec::new(),
+            uid: 0,
+            gid: 0,
+            mounted_at: SystemTime::now(),
+        }
+    }
+
+    fn entry(name: &str, data: &[u8]) -> Option<Entry> {
+        Some(Entry { dir: view::PROGRAMS, name: name.into(), data: data.to_vec(), dirty: true, on_calc: false })
+    }
+
+    #[test]
+    fn failed_send_is_retried() {
+        let broken = Arc::new(AtomicBool::new(true));
+        let mut st = state(broken.clone());
+        st.entries.push(entry("P.ppl", b"EXPORT P()\nBEGIN\nEND;"));
+        assert_eq!(st.push_if_dirty(0), Err(Errno::EIO));
+        assert!(st.entries[0].as_ref().unwrap().dirty, "must stay dirty after a failed send");
+        broken.store(false, Ordering::SeqCst);
+        assert_eq!(st.push_if_dirty(0), Ok(()));
+        let e = st.entries[0].as_ref().unwrap();
+        assert!(!e.dirty && e.on_calc);
+    }
+
+    #[test]
+    fn invalid_utf8_program_is_reported() {
+        let mut st = state(Arc::new(AtomicBool::new(false)));
+        st.entries.push(entry("P.ppl", &[0xFF, 0xFE, 0x41]));
+        st.entries.push(entry(".P.ppl.swp", &[0xFF])); // scratch: silently local
+        assert_eq!(st.push_if_dirty(0), Err(Errno::EINVAL));
+        assert_eq!(st.push_if_dirty(1), Ok(()));
     }
 }
