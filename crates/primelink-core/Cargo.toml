@@ -1,0 +1,17 @@
+[package]
+name = "primelink-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "USB protocol library for the HP Prime graphing calculator"
+
+[dependencies]
+thiserror.workspace = true
+log.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+hidapi = "2.6"
+
+# Pure-Rust backend on Windows: no C toolchain needed to build.
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }

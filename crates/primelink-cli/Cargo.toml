@@ -1,0 +1,21 @@
+[package]
+name = "primelink-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "primelink"
+path = "src/main.rs"
+
+[dependencies]
+primelink-core.workspace = true
+clap = { version = "4", features = ["derive"] }
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+primelink-fs = { path = "../primelink-fs" }
+ctrlc = "3"

@@ -1,0 +1,3 @@
+https://github.com/zephray/prinux
+
+https://github.com/blacklizardcode/hp-prime-ck-appimage
