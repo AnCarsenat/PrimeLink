@@ -14,15 +14,17 @@ on Windows and macOS.
 | Receive one file / full backup (folders `Programs/` `Notes/` …, same naming as the mount) | implemented |
 | GUI: browse, filter, edit programs and notes and send them back, live screen, light/dark/system theme | implemented |
 | Set clock | implemented (CLI + GUI) |
-| Chat, key press | implemented (CLI) |
+| Chat, key press, raw command | CLI and GUI (Tools). Chat has no visible effect on current firmware; key codes not decoded |
 | Delete object | protocol unknown |
 | Firmware update | research phase, see [docs/FIRMWARE.md](docs/FIRMWARE.md) |
 | Calculator as a folder (FUSE mount) | implemented on Linux: programs as `.ppl`, notes as `.txt`, compiled programs without extension; edit in place with any editor. Delete refused (protocol unknown) |
 | Simulated calculator for testing (`--fake`, `PRIMELINK_FAKE=1`) | implemented |
 
-> **Not yet tested on hardware.** Protocol comes from libhpcalcs (2013-2014). Unit tests cover
-> framing, CRC and encoding; first live test on a G2 still to do. Back up your calculator
-> with the official kit before sending files.
+> **Tested on one real calculator** (USB id `03f0:1541`, current firmware): info, screenshots,
+> full read, sending files with read-back check, folder mount and GUI all work. See
+> [docs/PROTOCOL.md](docs/PROTOCOL.md) for what is confirmed. Delete, rename, exam mode setup
+> and firmware update are not available yet: their protocol still has to be captured from the
+> official Connectivity Kit. Back up your calculator before sending files.
 
 ## Build
 

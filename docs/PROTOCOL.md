@@ -3,34 +3,34 @@
 HP has never published the Prime's protocol. This file tracks what is **known**, what is
 **assumed**, and what is **unknown**. Implementation: `crates/primelink-core/src/{packet,protocol}.rs`.
 
-Legend: ✅ confirmed on our G2 · 🟡 from libhpcalcs (2013-2014, G1 era), implemented, not yet verified · ❓ unknown
+Legend: ✅ confirmed on a real Prime (USB id `03f0:1541`, product string "Prime Graphing Calculator", 2015 hardware, current firmware) · 🟡 from libhpcalcs (2013-2014), not verified · ❌ tried, does not work as libhpcalcs described · ❓ unknown
 
 ## Device
 
 | Item | Value | Status |
 |---|---|---|
-| USB class | HID, unnumbered reports | 🟡 |
-| Vendor ID | `0x03F0` (Hewlett-Packard) | 🟡 |
-| Product ID (normal mode) | `0x0441` (older firmware), `0x1541` (newer) | 🟡 |
+| USB class | HID, unnumbered reports | ✅ |
+| Vendor ID | `0x03F0` (Hewlett-Packard) | ✅ |
+| Product ID (normal mode) | `0x1541` ✅ (current firmware); `0x0441` 🟡 (older firmware) | ✅ |
 | Product ID (recovery mode) | different, value unknown | ❓ |
-| Report size | 64 bytes (host writes `0x00` report ID + 64 bytes) | 🟡 |
+| Report size | 64 bytes (host writes `0x00` report ID + 64 bytes) | ✅ |
 
 ## Framing
 
 Each report: `[seq][63 payload bytes]`.
 
 - `seq` restarts at `0x00` for every message, increments per report, goes `0xFE → 0x00`
-  (`0xFF` is never used as a sequence number). 🟡
+  (`0xFF` is never used as a sequence number). ✅ (wrap not yet observed)
 - Reports from the calculator whose first byte is `0xFF` are out-of-band (status / ready
   signal) and are not part of the message. 🟡 Meaning of their second byte ❓
 - Most messages start with a 6-byte header: `cmd, 0x01, size (u32 big-endian)`, where
-  `size` counts the bytes after the header. 🟡
+  `size` counts the bytes after the header. ✅
 - A reply ends when `size + 6` bytes have arrived, or on a report shorter than 64 bytes. 🟡
 - No per-report ack from host. 🟡
 
 ## Checksum
 
-CRC-16/XMODEM (poly `0x1021`, init `0`, no reflection). 🟡
+CRC-16/XMODEM (poly `0x1021`, init `0`, no reflection). ✅ (file and screenshot layouts below both match real replies)
 
 - **File messages**: CRC field at offsets 8-9, **little-endian**, computed with the field
   zeroed over the first `size` bytes of the message (the *last* 6 bytes are excluded; odd but
@@ -43,21 +43,39 @@ CRC-16/XMODEM (poly `0x1021`, init `0`, no reflection). 🟡
 | ID | Name | Request | Reply | Status |
 |---|---|---|---|---|
 | `FF` | Check ready | `FF` | 1 byte | 🟡 |
-| `FA` | Get info | `FA` | header + undocumented blob containing UTF-16LE strings (name, firmware...) | 🟡 layout ❓ |
-| `FC` | Screenshot | `FC fmt` | `FC 01 size crc(BE) fmt FF FF FF FF <PNG>` | 🟡 |
-| `F9` | Backup (all objects) | `F9` | series of `F7` file messages, ends with short `F9` | 🟡 |
-| `F8` | Request one file | file message, no data | one `F7` file message | 🟡 |
-| `F7` | File | file message | short status | 🟡 |
-| `F2` | Chat text | header + UTF-16LE | — | 🟡 |
-| `EC` | Key press | header + key code(s) | — | 🟡 |
+| `FA` | Get info | `FA` | header + 108 bytes, see below | ✅ |
+| `FC` | Screenshot | `FC fmt` | `FC 01 size crc(BE) fmt FF FF FF FF <PNG>` | ✅ all 4 formats |
+| `F9` | Backup (all objects) | `F9` | series of `F7` file messages, ends with `F9 01 00 00 00 00` | ✅ (45 objects in < 1 s) |
+| `F8` | Request one file | file message, no data | — | ❌ no reply on current firmware; PrimeLink reads everything instead |
+| `F7` | File | file message | none | ✅ object is stored, but **no status reply** (libhpcalcs expected one). Text gets a trailing UTF-16 NUL appended. |
+| `F2` | Chat text | header + UTF-16LE | — | ❌ accepted, but nothing visible on screen (probably a classroom/wireless feature) |
+| `EC` | Key press | header + key code(s) | — | 🟡 key code table ❓ |
 | `E7` | Set date/time | header + `00 00 54 1E yy mm dd hh mi ss` | — | 🟡 first 4 bytes ❓ |
 | ? | List directory | — | — | ❓ (backup is used instead) |
-| ? | Delete object | — | — | ❓ |
+| ? | Delete object | — | — | ❓ capture from the official kit |
+| ? | Rename object | — | — | ❓ |
+| ? | Exam mode activate/configure | — | — | ❓ (configs are type `0B` objects, e.g. `Custom Mode`) |
 | ? | Firmware update | — | — | ❓ see [FIRMWARE.md](FIRMWARE.md) |
+
+### Info reply (`FA`)
+
+Body after the 6-byte header (108 bytes on the test calculator): ✅
+
+```
+off  size  field
+0    64    calculator name, UTF-16LE, NUL padded (empty if none set)
+64   12    unknown: 00 10 00 00 18 20 06 37 29 36 00 00
+76   16    version string, ASCII, NUL padded ("V0.050.640"; which component is unknown)
+92   16    serial number, ASCII, NUL padded
+```
 
 ### Screenshot formats (`fmt`)
 
-`08` 320×240 16-bit PNG · `09` 320×240 4-bit · `0A` 160×120 16-bit · `0B` 160×120 4-bit. 🟡
+`08` 320×240 16-bit · `09` 320×240 4-bit · `0A` 160×120 16-bit · `0B` 160×120 4-bit. ✅
+
+Quirks (handled by `protocol::fix_screenshot_png`): ✅
+- 16-bit formats are PNGs labelled **16-bit grayscale**, but each sample is a **little-endian RGB555** pixel.
+- 4-bit formats are paletted PNGs with **red and blue swapped** in the palette.
 
 ### File message
 
@@ -77,8 +95,8 @@ off  size  field
 
 | Byte | Type | Extension |
 |---|---|---|
-| 00 | Settings | (in name: `calc.settings`, `cas.settings`) |
-| 02 | App | `.hpapp` |
+| 00 | Settings | in name: `calc.hpsettings`, `cas.hpsettings`, `calc.hpvars`, `settings` ✅ (older firmware: `calc.settings`, `cas.settings`) |
+| 02 | App | `.hpapp`; built-in apps are named with a leading `&`, e.g. `&Function` ✅ |
 | 03 | List (L0-L9) | `.hplist` |
 | 04 | Matrix (M0-M9) | `.hpmatrix` |
 | 05 | Note | `.hpnote` |
@@ -87,7 +105,7 @@ off  size  field
 | 08 | App program (tentative) | `.hpappprgm` |
 | 09 | Complex (Z0-Z9) | `.hpcomplex` |
 | 0A | Real (A-Z, θ) | `.hpreal` |
-| 0B | Exam mode config | `testmodes.hptestmodes` |
+| 0B | Exam mode config | named by the user, e.g. `Custom Mode` ✅ (PrimeLink: `NAME.hpexam`) |
 
 Programs and notes are UTF-16LE text. A leading BOM must be stripped (old firmware rejects it).
 
@@ -95,8 +113,8 @@ Programs and notes are UTF-16LE text. A leading BOM must be stripped (old firmwa
 
 - `.hpprgm` files **exported by the official kit** carry a metadata header before the
   source. libhpcalcs required stripping it by hand. Decode it from a kit export. ❓
-- Does the current G2 firmware still speak this protocol? First live test will tell.
-- What does the `F7` push status byte mean (success / out of memory / name collision)? ❓
+- ~~Does current firmware still speak this protocol?~~ Yes, see ✅ marks.
+- `F7` push sends no status on current firmware: how does the official kit detect "calculator full" or a rejected file? ❓
 
 ## How to reverse a feature
 

@@ -2896,6 +2896,7 @@ version = "0.1.0"
 dependencies = [
  "hidapi",
  "log",
+ "png",
  "thiserror 2.0.21",
 ]
 
@@ -2916,9 +2917,11 @@ dependencies = [
  "chrono",
  "eframe",
  "env_logger",
+ "fuser",
  "image",
  "log",
  "primelink-core",
+ "primelink-fs",
  "rfd",
 ]
 

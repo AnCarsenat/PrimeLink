@@ -73,11 +73,14 @@ impl FakeCalc {
         match msg[0] {
             p::CMD_CHECK_READY => self.reply(&[0x01]),
             p::CMD_GET_INFO => {
-                let mut body = vec![0x00, 0x00];
-                for s in ["PrimeLink fake calculator", "Software Version: 2.1.14730", "Hardware: D"] {
-                    body.extend(utf16le(s));
-                    body.extend([0, 0]);
-                }
+                // Same layout as a real Prime: 64-byte UTF-16 name, 12 unknown bytes, then
+                // NUL-padded ASCII version and serial.
+                let mut body = vec![0u8; 108];
+                let name = utf16le("Fake Prime");
+                body[..name.len()].copy_from_slice(&name);
+                body[64..76].copy_from_slice(&[0x00, 0x10, 0, 0, 0x18, 0x20, 0x06, 0x37, 0x29, 0x36, 0, 0]);
+                body[76..86].copy_from_slice(b"V0.050.640");
+                body[92..102].copy_from_slice(b"FAKE000001");
                 self.reply(&with_header(p::CMD_GET_INFO, &body));
             }
             p::CMD_SCREENSHOT => {
@@ -105,11 +108,14 @@ impl FakeCalc {
                 }
             }
             p::CMD_FILE => {
-                if let Ok(Some(f)) = p::decode_file(msg) {
+                if let Ok(Some(mut f)) = p::decode_file(msg) {
+                    // Like the real calculator: text gets a trailing UTF-16 NUL, and no reply.
+                    if f.kind.is_text() {
+                        f.data.extend([0, 0]);
+                    }
                     self.files.retain(|g| !(g.name == f.name && g.kind == f.kind));
                     self.files.push(f);
                 }
-                self.reply(&[0x01]);
             }
             _ => {} // set time, key, chat: no reply
         }
@@ -138,65 +144,26 @@ impl Transport for FakeCalc {
     }
 }
 
-/// Minimal PNG encoder (stored deflate blocks), gradient test pattern.
+/// Test pattern in the real calculator's format: a 16-bit grayscale PNG whose samples are
+/// little-endian RGB555 pixels.
 fn test_png(w: u32, h: u32) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(((w * 3 + 1) * h) as usize);
+    let mut data = Vec::with_capacity((w * h * 2) as usize);
     for y in 0..h {
-        raw.push(0); // filter: none
         for x in 0..w {
             let border = x < 4 || y < 4 || x >= w - 4 || y >= h - 4;
-            let (r, g, b) = if border { (40, 40, 40) } else { ((x * 255 / w) as u8, (y * 255 / h) as u8, 160) };
-            raw.extend([r, g, b]);
+            let (r, g, b) = if border { (5, 5, 5) } else { (x * 31 / w, y * 31 / h, 20) };
+            let v = ((r << 10) | (g << 5) | b) as u16;
+            data.extend(v.to_le_bytes());
         }
     }
-    let mut z = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, blk) in blocks.iter().enumerate() {
-        z.push(u8::from(i == blocks.len() - 1));
-        let len = blk.len() as u16;
-        z.extend(len.to_le_bytes());
-        z.extend((!len).to_le_bytes());
-        z.extend_from_slice(blk);
-    }
-    z.extend(adler32(&raw).to_be_bytes());
-
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut ihdr = Vec::new();
-    ihdr.extend(w.to_be_bytes());
-    ihdr.extend(h.to_be_bytes());
-    ihdr.extend([8, 2, 0, 0, 0]); // 8-bit RGB
-    chunk(&mut png, b"IHDR", &ihdr);
-    chunk(&mut png, b"IDAT", &z);
-    chunk(&mut png, b"IEND", &[]);
-    png
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend((data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    out.extend(crc32(&out[start..]).to_be_bytes());
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-        }
-    }
-    !crc
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in data {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Sixteen);
+    let mut wr = enc.write_header().expect("png header");
+    wr.write_image_data(&data).expect("png data");
+    drop(wr);
+    out
 }
 
 #[cfg(test)]
@@ -209,13 +176,18 @@ mod tests {
         let mut c = Calculator::with_transport(Box::new(FakeCalc::new()));
         c.timeout = Duration::from_millis(100);
         assert_eq!(c.check_ready().unwrap(), vec![0x01]);
-        assert!(c.info().unwrap().strings.iter().any(|s| s.contains("2.1.14730")));
-        let png = c.screenshot(ScreenshotFormat::default()).unwrap();
-        assert!(png.starts_with(b"\x89PNG"));
+        let info = c.info().unwrap();
+        assert_eq!(info.fields.name.as_deref(), Some("Fake Prime"));
+        assert_eq!(info.fields.version.as_deref(), Some("V0.050.640"));
+        let png_bytes = c.screenshot(ScreenshotFormat::default()).unwrap();
+        // Converted to 8-bit RGB.
+        let r = png::Decoder::new(std::io::Cursor::new(&png_bytes)).read_info().unwrap();
+        assert_eq!((r.info().color_type, r.info().bit_depth), (png::ColorType::Rgb, png::BitDepth::Eight));
 
         let new = PrimeFile::from_text("NEWPROG", FileType::Program, &"x".repeat(500));
-        c.push(&new).unwrap();
-        assert_eq!(c.pull(FileType::Program, "NEWPROG").unwrap(), new);
+        c.push_verified(&new).unwrap();
+        let back = c.pull(FileType::Program, "NEWPROG").unwrap();
+        assert_eq!(back.text(), new.text());
         let all = c.backup(|_| {}).unwrap();
         assert_eq!(all.len(), 7);
         assert!(c.pull(FileType::Program, "MISSING").is_err());

@@ -8,7 +8,9 @@
 //! | App program / app note | `Apps/` | `NAME.ppl` / `NAME.txt`, UTF-8 |
 //! | App | `Apps/` | `NAME.hpapp`, raw |
 //! | List, matrix, complex, real | `Variables/` | `NAME.hplist` etc., raw |
-//! | Settings, exam config, unknown | `System/` | own name / `NAME.bin`, raw |
+//! | Settings (`calc.hpsettings`, `cas.hpsettings`, `calc.hpvars`, `settings`) | `System/` | own name, raw |
+//! | Exam mode configuration (e.g. `Custom Mode`) | `System/` | `NAME.hpexam`, raw |
+//! | Unknown type | `System/` | `NAME.bin`, raw (not sendable) |
 //!
 //! The calculator stores text as UTF-16LE; it is converted to UTF-8 both ways.
 //! Used by the folder mount, `backup`/`pull`/`push` and the GUI, so files look the same everywhere.
@@ -93,7 +95,8 @@ pub fn to_file(f: &PrimeFile) -> (usize, String, Vec<u8>) {
         FileType::List | FileType::Matrix | FileType::Complex | FileType::Real => {
             (VARIABLES, format!("{name}.{}", f.kind.extension()), f.data.clone())
         }
-        FileType::Settings | FileType::TestModeConfig => (SYSTEM, name, f.data.clone()),
+        FileType::Settings => (SYSTEM, name, f.data.clone()),
+        FileType::TestModeConfig => (SYSTEM, format!("{name}.hpexam"), f.data.clone()),
         FileType::Unknown(_) => (SYSTEM, format!("{name}.bin"), f.data.clone()),
     }
 }
@@ -101,8 +104,10 @@ pub fn to_file(f: &PrimeFile) -> (usize, String, Vec<u8>) {
 /// Is this a name editors use for temporary/backup files? Those may be created anywhere and
 /// stay local until renamed onto a real name.
 pub fn is_scratch_name(name: &str) -> bool {
-    const KNOWN: [&str; 10] =
-        ["ppl", "txt", "hpnote", "hpapp", "hpappprgm", "hpappnote", "hplist", "hpmatrix", "hpcomplex", "hpreal"];
+    const KNOWN: [&str; 13] = [
+        "ppl", "txt", "hpnote", "hpapp", "hpappprgm", "hpappnote", "hplist", "hpmatrix", "hpcomplex", "hpreal", "hpexam",
+        "hpsettings", "hpvars",
+    ];
     let lower = name.to_ascii_lowercase();
     let qt_save_file = || {
         // Qt's QSaveFile (Kate, KWrite): "NAME.ppl.AbC123"
@@ -153,8 +158,9 @@ pub fn from_file(dir: usize, name: &str, data: &[u8]) -> Option<PrimeFile> {
             Some(k @ (FileType::List | FileType::Matrix | FileType::Complex | FileType::Real)) => raw(k),
             _ => None,
         },
+        (SYSTEM, "hpexam") => raw(FileType::TestModeConfig),
         (SYSTEM, _) => match name {
-            "calc.settings" | "cas.settings" | "settings" => Some(PrimeFile::new(name, FileType::Settings, data.to_vec())),
+            n if is_settings_name(n) => Some(PrimeFile::new(name, FileType::Settings, data.to_vec())),
             "testmodes.hptestmodes" => Some(PrimeFile::new(name, FileType::TestModeConfig, data.to_vec())),
             _ => None,
         },
@@ -168,6 +174,12 @@ pub fn relative_path(f: &PrimeFile) -> PathBuf {
     Path::new(DIRS[dir]).join(name)
 }
 
+/// Settings object names: current firmware uses `calc.hpsettings`, `cas.hpsettings`,
+/// `calc.hpvars` and `settings`; libhpcalcs-era firmware used `calc.settings`, `cas.settings`.
+fn is_settings_name(name: &str) -> bool {
+    name == "settings" || [".hpsettings", ".hpvars", ".settings"].iter().any(|e| name.ends_with(e))
+}
+
 /// Guess the folder of a loose file from its name (used by `push` and the GUI).
 pub fn guess_dir(name: &str) -> usize {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -175,7 +187,8 @@ pub fn guess_dir(name: &str) -> usize {
         "txt" | "hpnote" => NOTES,
         "hpapp" | "hpappprgm" | "hpappnote" => APPS,
         "hplist" | "hpmatrix" | "hpcomplex" | "hpreal" => VARIABLES,
-        _ if matches!(name, "calc.settings" | "cas.settings" | "settings" | "testmodes.hptestmodes") => SYSTEM,
+        "hpexam" => SYSTEM,
+        _ if is_settings_name(name) || name == "testmodes.hptestmodes" => SYSTEM,
         _ => PROGRAMS,
     }
 }
@@ -326,6 +339,17 @@ mod tests {
         let (d, n, b) = to_file(&l);
         assert_eq!((d, n.as_str()), (VARIABLES, "L1.hplist"));
         assert_eq!(from_file(d, &n, &b).unwrap(), l);
+        // Names seen on a real calculator (current firmware).
+        for n in ["calc.hpsettings", "cas.hpsettings", "calc.hpvars", "settings"] {
+            let f = PrimeFile::new(n, FileType::Settings, vec![1, 2]);
+            let (d, name, b) = to_file(&f);
+            assert_eq!((d, name.as_str()), (SYSTEM, n));
+            assert_eq!(from_file(d, &name, &b).unwrap(), f);
+        }
+        let exam = PrimeFile::new("Custom Mode", FileType::TestModeConfig, vec![9]);
+        let (d, name, b) = to_file(&exam);
+        assert_eq!((d, name.as_str()), (SYSTEM, "Custom Mode.hpexam"));
+        assert_eq!(from_file(d, &name, &b).unwrap(), exam);
         let s = PrimeFile::new("calc.settings", FileType::Settings, vec![0]);
         let (d, n, b) = to_file(&s);
         assert_eq!((d, n.as_str()), (SYSTEM, "calc.settings"));

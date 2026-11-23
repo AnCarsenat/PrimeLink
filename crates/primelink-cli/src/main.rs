@@ -56,7 +56,13 @@ enum Cmd {
     },
     /// Send files: programs .ppl (no extension = compiled), notes .txt, apps .hpapp, ...
     /// Files inside a Programs/ Notes/ Apps/ ... folder (as written by `backup`) keep their kind.
-    Push { files: Vec<PathBuf> },
+    Push {
+        files: Vec<PathBuf>,
+        /// Don't read the calculator back to confirm (faster; the calculator itself sends no
+        /// confirmation)
+        #[arg(long)]
+        no_verify: bool,
+    },
     /// Receive everything into a folder (Programs/, Notes/, Apps/, Variables/, System/)
     Backup {
         #[arg(short, long, default_value = "prime-backup")]
@@ -179,15 +185,28 @@ fn run(cli: Cli) -> Result<()> {
                 println!("saved {}", f.save(&output)?.display());
             }
         }
-        Cmd::Push { files } => {
+        Cmd::Push { files, no_verify } => {
             if files.is_empty() {
                 bail!("no files given");
             }
-            let mut calc = open(cli.timeout, cli.fake)?;
-            for path in files {
-                let f = PrimeFile::load(&path)?;
-                calc.push(&f).with_context(|| format!("sending {}", path.display()))?;
-                println!("sent {} ({}, {} bytes)", f.name, f.kind.label(), f.data.len());
+            let mut calc = open(cli.timeout.max(15), cli.fake)?;
+            let loaded = files.iter().map(|p| PrimeFile::load(p)).collect::<Result<Vec<_>, _>>()?;
+            for f in &loaded {
+                calc.push(f).with_context(|| format!("sending {}", f.disk_name()))?;
+                println!("sent {} ({}, {} bytes)", f.disk_name(), f.kind.label(), f.data.len());
+            }
+            if !no_verify {
+                // One read-back for all files (about a second).
+                let on_calc = calc.backup(|_| {})?;
+                for f in &loaded {
+                    let found = on_calc.iter().find(|g| g.name == f.name && g.kind == f.kind);
+                    match found {
+                        Some(g) if g.text() == f.text() && (f.kind.is_text() || g.data == f.data) => {}
+                        Some(_) => bail!("{} arrived with different content", f.disk_name()),
+                        None => bail!("{} was not found on the calculator after sending", f.disk_name()),
+                    }
+                }
+                println!("verified on the calculator");
             }
         }
         Cmd::Backup { output } => {

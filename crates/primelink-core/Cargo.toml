@@ -8,6 +8,7 @@ description = "USB protocol library for the HP Prime graphing calculator"
 
 [dependencies]
 thiserror.workspace = true
+png = "0.18"
 log.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]

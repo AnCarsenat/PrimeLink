@@ -149,30 +149,99 @@ pub fn encode_set_time(t: DateTime) -> Vec<u8> {
     with_header(CMD_SET_TIME, &body)
 }
 
-/// Pull readable UTF-16LE strings out of the (undocumented) info reply.
-pub fn info_strings(msg: &[u8]) -> Vec<String> {
+/// Fields decoded from the info (`FA`) reply.
+///
+/// Layout observed on a Prime (USB id 03f0:1541, 2015 hardware), body after the 6-byte header:
+/// bytes 0..64 calculator name (UTF-16LE, NUL padded; empty when no name is set),
+/// 64..76 unknown numbers, then NUL-separated ASCII strings: a version (`V0.050.640`) and the
+/// serial number (`1AB23456C7`). Which component the version belongs to is not known yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoFields {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub serial: Option<String>,
+}
+
+pub fn decode_info(msg: &[u8]) -> InfoFields {
     let body = msg.get(HEADER_LEN..).unwrap_or_default();
-    let mut out = Vec::new();
-    for start in 0..2 {
-        let mut cur = String::new();
-        for c in body[start.min(body.len())..].as_chunks::<2>().0 {
-            let u = u16::from_le_bytes([c[0], c[1]]);
-            match char::from_u32(u as u32) {
-                // Restrict to Latin scripts: binary fields otherwise decode as CJK.
-                Some(ch) if !ch.is_control() && u != 0 && u < 0x0250 => cur.push(ch),
-                _ => {
-                    if cur.chars().count() >= 3 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                }
-            }
-        }
-        if cur.chars().count() >= 3 {
-            out.push(cur);
-        }
+    let name_bytes = &body[..body.len().min(64)];
+    let name = from_utf16le(name_bytes).trim_end_matches('\0').trim().to_string();
+    let ascii: Vec<String> = body
+        .get(64..)
+        .unwrap_or_default()
+        .split(|&b| !(0x20..0x7F).contains(&b))
+        .filter(|run| run.len() >= 4)
+        .map(|run| String::from_utf8_lossy(run).into_owned())
+        .collect();
+    InfoFields {
+        name: (!name.is_empty() && !name.chars().any(char::is_control)).then_some(name),
+        version: ascii.first().cloned(),
+        serial: ascii.get(1).cloned(),
+    }
+}
+
+/// Human-readable lines for the info reply. The first line is a display name.
+pub fn info_strings(msg: &[u8]) -> Vec<String> {
+    let f = decode_info(msg);
+    let mut out = vec![f.name.unwrap_or_else(|| "HP Prime".into())];
+    if let Some(v) = f.version {
+        out.push(format!("Version {v}"));
+    }
+    if let Some(s) = f.serial {
+        out.push(format!("Serial {s}"));
     }
     out
+}
+
+/// Turn the calculator's screenshot PNG into an ordinary 8-bit RGB PNG.
+///
+/// Observed on a real Prime (03f0:1541):
+/// - 16-bit formats (`08`, `0A`) are labelled 16-bit grayscale, but each sample is really a
+///   little-endian RGB555 pixel.
+/// - 4-bit formats (`09`, `0B`) are paletted, with red and blue swapped in the palette.
+///
+/// Other PNGs are returned unchanged.
+pub fn fix_screenshot_png(png_bytes: &[u8]) -> Result<Vec<u8>> {
+    let bad = |e: &dyn std::fmt::Display| Error::Protocol(format!("screenshot PNG: {e}"));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    // Expand palettes to RGB; keep 16-bit samples as they are.
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|e| bad(&e))?;
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    let (color, depth) = (info.color_type, info.bit_depth);
+    let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| bad(&"image too large"))?];
+    let frame = reader.next_frame(&mut buf).map_err(|e| bad(&e))?;
+    let data = &buf[..frame.buffer_size()];
+
+    let rgb: Vec<u8> = match (color, depth) {
+        (png::ColorType::Grayscale, png::BitDepth::Sixteen) => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|px| {
+                // PNG stores samples big-endian; the calculator wrote the pixel little-endian.
+                let v = u16::from_le_bytes(*px);
+                let c = |shift: u16| (((v >> shift) & 31) as u32 * 255 / 31) as u8;
+                [c(10), c(5), c(0)]
+            })
+            .collect(),
+        (png::ColorType::Indexed, _) => {
+            // After EXPAND the frame is RGB (or RGBA with transparency): swap red and blue.
+            let ch = frame.color_type.samples();
+            data.chunks_exact(ch).flat_map(|p| [p[2], p[1], p[0]]).collect()
+        }
+        _ => return Ok(png_bytes.to_vec()),
+    };
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().map_err(|e| bad(&e))?;
+        wr.write_image_data(&rgb).map_err(|e| bad(&e))?;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -230,12 +299,68 @@ mod tests {
     }
 
     #[test]
-    fn info_string_extraction() {
-        let mut m = vec![0xFA, 1, 0, 0, 0, 0, 0x12, 0x34];
-        m.extend(utf16le("HP Prime"));
-        m.extend([0, 0]);
-        m.extend(utf16le("2.1.14730"));
-        assert!(info_strings(&m).contains(&"HP Prime".to_string()));
-        assert!(info_strings(&m).contains(&"2.1.14730".to_string()));
+    fn info_layout_from_real_calculator() {
+        // Reply captured from a real Prime (03f0:1541).
+        let raw: Vec<u8> = (0..114)
+            .map(|i| match i {
+                0 => 0xfa,
+                1 => 0x01,
+                5 => 0x6c,
+                71 => 0x10,
+                74 => 0x18,
+                75 => 0x20,
+                76 => 0x06,
+                77 => 0x37,
+                78 => 0x29,
+                79 => 0x36,
+                _ => 0,
+            })
+            .collect();
+        let mut raw = raw;
+        raw[82..92].copy_from_slice(b"V0.050.640");
+        raw[98..108].copy_from_slice(b"1AB23456C7");
+        let f = decode_info(&raw);
+        assert_eq!(f, InfoFields { name: None, version: Some("V0.050.640".into()), serial: Some("1AB23456C7".into()) });
+        assert_eq!(info_strings(&raw), vec!["HP Prime", "Version V0.050.640", "Serial 1AB23456C7"]);
+        // With a name set.
+        raw[6..14].copy_from_slice(&utf16le("Ana!"));
+        assert_eq!(decode_info(&raw).name.as_deref(), Some("Ana!"));
+    }
+
+    #[test]
+    fn screenshot_rgb555_is_converted() {
+        // 2x1 grayscale-16 PNG holding LE RGB555 pixels: white (0x7fff) and pure red (0x7c00).
+        let mut src = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut src, 2, 1);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[0xff, 0x7f, 0x00, 0x7c]).unwrap();
+        }
+        let out = fix_screenshot_png(&src).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(&out)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[..6], &[255, 255, 255, 255, 0, 0]);
+    }
+
+    #[test]
+    fn screenshot_palette_red_blue_swapped() {
+        // 1x1 paletted PNG whose palette entry is stored as (B, G, R) = (200, 10, 50).
+        let mut src = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut src, 1, 1);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Four);
+            enc.set_palette(vec![200, 10, 50]);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[0x00]).unwrap();
+        }
+        let out = fix_screenshot_png(&src).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(&out)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[..3], &[50, 10, 200]);
     }
 }

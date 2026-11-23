@@ -1,10 +1,12 @@
 mod highlight;
+mod tools;
 mod worker;
 
 use eframe::egui::{
     self, Color32, Key, KeyboardShortcut, Modifiers, RichText, ThemePreference, Vec2,
 };
-use primelink_core::{naming, DeviceInfo, FileType, PrimeFile};
+use primelink_core::{naming, DeviceInfo, FileType, PrimeFile, ScreenshotFormat};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +101,10 @@ struct App {
     busy: bool,
     theme: ThemePreference,
     snapshot: Option<Snapshot>,
+    tools: tools::Tools,
+    shot_format: ScreenshotFormat,
+    /// Folder view (Linux): mountpoint while the calculator is shown as a folder.
+    mounted: Option<PathBuf>,
 }
 
 impl App {
@@ -145,6 +151,9 @@ impl App {
             busy: false,
             theme,
             snapshot: Snapshot::from_env(),
+            tools: tools::Tools::default(),
+            shot_format: ScreenshotFormat::default(),
+            mounted: None,
         }
     }
 
@@ -182,7 +191,7 @@ impl App {
                     self.device = Some(d);
                     self.listed = false;
                     self.request(Request::Info);
-                    self.request(Request::Screenshot);
+                    self.request(Request::Screenshot(self.shot_format));
                     self.request(Request::List);
                 }
                 Event::Disconnected => {
@@ -253,6 +262,13 @@ impl App {
                     self.toast(e, true);
                 }
                 Event::Busy(b) => self.busy = b,
+                Event::RawReply(line) => self.tools.push_log(line),
+                Event::Mounted(m) => {
+                    if let Some(dir) = &m {
+                        self.toast(format!("Calculator shown as a folder at {}", dir.display()), false);
+                    }
+                    self.mounted = m;
+                }
             }
         }
     }
@@ -411,7 +427,8 @@ impl App {
             }
             ui.add_space(8.0);
 
-            ui.add_enabled_ui(connected && !self.busy, |ui| {
+            let usable = connected && !self.busy && self.mounted.is_none();
+            ui.add_enabled_ui(usable, |ui| {
                 if ui
                     .add(btn("⟳", "Refresh"))
                     .on_hover_text(format!("Read the calculator contents again ({})", ctx.format_shortcut(&SC_REFRESH)))
@@ -435,14 +452,71 @@ impl App {
                         self.request(Request::Push(paths));
                     }
                 }
-                if ui.add(btn("💾", "Backup…")).on_hover_text("Save everything into a folder").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.request(Request::Backup(dir));
+                let backup_label = if compact { "💾".to_string() } else { "💾 Backup ▾".to_string() };
+                ui.menu_button(backup_label, |ui| {
+                    if ui.button("💾 Back up everything…").on_hover_text("Save every object into a folder").clicked() {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.request(Request::Backup(dir));
+                        }
                     }
-                }
-                if ui.add(btn("🕒", "Set clock")).on_hover_text("Set the calculator clock to this computer's time").clicked() {
-                    self.request(Request::SetTime);
-                }
+                    if ui
+                        .button("♻ Restore from backup…")
+                        .on_hover_text("Send every file of a backup folder to the calculator")
+                        .clicked()
+                    {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.request(Request::Restore(dir));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Backup and restore");
+            });
+            // Tools stay reachable while the folder view is on (to close it).
+            ui.add_enabled_ui(connected && !self.busy, |ui| {
+                let tools_label = if compact { "🛠".to_string() } else { "🛠 Tools ▾".to_string() };
+                ui.menu_button(tools_label, |ui| {
+                    let free = self.mounted.is_none();
+                    if ui.add_enabled(free, egui::Button::new("🕒 Set clock")).on_hover_text("Set the calculator clock to this computer's time").clicked() {
+                        self.request(Request::SetTime);
+                    }
+                    if ui.add_enabled(free, egui::Button::new("💬 Send message…")).clicked() {
+                        self.tools.show_tab(tools::Tab::Message);
+                    }
+                    if ui.add_enabled(free, egui::Button::new("⌨ Press key…")).clicked() {
+                        self.tools.show_tab(tools::Tab::Key);
+                    }
+                    if ui.add_enabled(free, egui::Button::new("🔧 Raw command…")).clicked() {
+                        self.tools.show_tab(tools::Tab::Raw);
+                    }
+                    if ui.button("ℹ Calculator info").clicked() {
+                        self.show_info = true;
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        ui.separator();
+                        match &self.mounted {
+                            None => {
+                                if ui
+                                    .button("📂 Show as folder…")
+                                    .on_hover_text("Open the calculator in your file manager (needs fuse3)")
+                                    .clicked()
+                                {
+                                    if let Some(dir) = rfd::FileDialog::new().set_title("Choose an empty folder").pick_folder() {
+                                        self.request(Request::Mount(dir));
+                                    }
+                                }
+                            }
+                            Some(_) => {
+                                if ui.button("⏏ Close folder view").clicked() {
+                                    self.request(Request::Unmount);
+                                }
+                            }
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Clock, message, key press, raw command, folder view");
             });
             ui.add_enabled(false, btn("⚡", "Update firmware")).on_disabled_hover_text(
                 "Update firmware: not available yet, the update protocol is still being reverse engineered",
@@ -609,6 +683,33 @@ impl App {
         }
     }
 
+    fn mounted_view(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.mounted.clone() else { return };
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.25);
+            ui.label(RichText::new("📂").size(48.0));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Calculator shown as a folder").size(20.0).strong());
+            ui.add_space(4.0);
+            ui.monospace(dir.display().to_string());
+            ui.weak("Open it in your file manager. Programs are .ppl, notes .txt; files are sent when saved.");
+            ui.weak("The rest of PrimeLink is paused while the folder view uses the calculator.");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 330.0) / 2.0).max(0.0));
+                if ui.button("🗁 Open in file manager").clicked() {
+                    if let Err(e) = open_in_file_manager(&dir) {
+                        self.toast(format!("Could not open the file manager: {e}"), true);
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                if ui.button("⏏ Close folder view").clicked() {
+                    self.request(Request::Unmount);
+                }
+            });
+        });
+    }
+
     fn empty_state(&self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.22);
@@ -662,11 +763,11 @@ impl App {
                 .paint_at(ui, img_rect);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let w = 330.0;
+                let w = 500.0;
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 ui.add_enabled_ui(!self.busy, |ui| {
                     if ui.button("📷 Refresh").clicked() {
-                        self.request(Request::Screenshot);
+                        self.request(Request::Screenshot(self.shot_format));
                     }
                 });
                 if ui.button("💾 Save PNG…").clicked() {
@@ -684,6 +785,25 @@ impl App {
                 }
                 ui.toggle_value(&mut self.live, "● Live")
                     .on_hover_text("Refresh the screen every 2 seconds");
+                let before = self.shot_format;
+                egui::ComboBox::from_id_salt("shot-format")
+                    .selected_text(format_label(self.shot_format))
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for f in [
+                            ScreenshotFormat::Png320x240x16,
+                            ScreenshotFormat::Png320x240x4,
+                            ScreenshotFormat::Png160x120x16,
+                            ScreenshotFormat::Png160x120x4,
+                        ] {
+                            ui.selectable_value(&mut self.shot_format, f, format_label(f));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Screenshot size and colour depth");
+                if self.shot_format != before && !self.busy {
+                    self.request(Request::Screenshot(self.shot_format));
+                }
             });
         });
     }
@@ -945,9 +1065,23 @@ impl App {
                                 ui.end_row();
                             }
                         });
+                    if let Some(d) = &self.device {
+                        ui.add_space(6.0);
+                        ui.weak("USB");
+                        egui::Grid::new("usb").striped(true).min_col_width(280.0).show(ui, |ui| {
+                            ui.label(format!("ID {:04x}:{:04x}", d.vid, d.pid));
+                            ui.end_row();
+                            ui.label(format!("Device {}", d.path));
+                            ui.end_row();
+                        });
+                    }
                     ui.add_space(6.0);
                     if ui.button("📋 Copy").clicked() {
-                        ui.ctx().copy_text(self.info.join("\n"));
+                        let mut text = self.info.join("\n");
+                        if let Some(d) = &self.device {
+                            text.push_str(&format!("\nUSB {:04x}:{:04x} {}", d.vid, d.pid, d.path));
+                        }
+                        ui.ctx().copy_text(text);
                     }
                 });
             self.show_info = open;
@@ -1058,9 +1192,9 @@ impl eframe::App for App {
             }
         }
 
-        if self.live && connected && !self.busy && self.last_shot.elapsed() >= LIVE_INTERVAL {
+        if self.live && connected && self.mounted.is_none() && !self.busy && self.last_shot.elapsed() >= LIVE_INTERVAL {
             self.last_shot = Instant::now();
-            self.request(Request::Screenshot);
+            self.request(Request::Screenshot(self.shot_format));
         }
         if self.live {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1084,7 +1218,9 @@ impl eframe::App for App {
             .min_size(200.0)
             .show(root, |ui| self.browser(ui));
         egui::CentralPanel::default().show(root, |ui| {
-            if self.selected.is_some() {
+            if self.mounted.is_some() {
+                self.mounted_view(ui);
+            } else if self.selected.is_some() {
                 self.file_view(ui);
             } else if !connected {
                 self.empty_state(ui);
@@ -1094,6 +1230,10 @@ impl eframe::App for App {
         });
 
         self.dialogs(&ctx);
+        let tools_enabled = connected && !self.busy && self.mounted.is_none();
+        if let Some(r) = self.tools.ui(&ctx, tools_enabled) {
+            self.request(r);
+        }
         self.toasts(&ctx);
         self.drop_overlay(&ctx);
         if let Some(s) = self.snapshot.take() {
@@ -1101,13 +1241,44 @@ impl eframe::App for App {
         }
     }
 
+    /// Only the theme (saved in `save`) and the window size are worth keeping. egui's own
+    /// memory would restore stale scroll positions and open folders from another session,
+    /// when the calculator's contents may be completely different.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // A PRIMELINK_THEME override (testing) is not the user's choice: don't remember it.
+        if std::env::var_os("PRIMELINK_THEME").is_some() {
+            return;
+        }
         let t = match self.theme {
             ThemePreference::Dark => "dark",
             ThemePreference::Light => "light",
             ThemePreference::System => "system",
         };
         storage.set_string("theme", t.into());
+    }
+}
+
+fn open_in_file_manager(dir: &std::path::Path) -> std::io::Result<()> {
+    let cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ())
+}
+
+fn format_label(f: ScreenshotFormat) -> &'static str {
+    match f {
+        ScreenshotFormat::Png320x240x16 => "320×240, full colour",
+        ScreenshotFormat::Png320x240x4 => "320×240, 16 colours",
+        ScreenshotFormat::Png160x120x16 => "160×120, full colour",
+        ScreenshotFormat::Png160x120x4 => "160×120, 16 colours",
     }
 }
 
@@ -1235,7 +1406,7 @@ fn app_icon() -> egui::IconData {
 /// Debug hook for checking the UI without clicking: `PRIMELINK_UI_SNAPSHOT=out.png` saves a
 /// screenshot of the window once the contents are loaded, then exits. Use with `PRIMELINK_FAKE=1`.
 /// Optional: `PRIMELINK_UI_SELECT=HELLO.ppl` opens a file, `PRIMELINK_UI_EDIT=text` appends text
-/// to it, `PRIMELINK_UI_STATE=new|newfile|info|confirm|toast|filter` opens a dialog or shows a state,
+/// to it, `PRIMELINK_UI_STATE=new|newfile|info|confirm|toast|filter|tools-raw|tools-message|mounted` opens a dialog or shows a state,
 /// `PRIMELINK_UI_SIZE=WxH` sets the window size.
 struct Snapshot {
     path: String,
@@ -1298,6 +1469,12 @@ impl Snapshot {
                 }
                 Some("filter") => app.filter = "o".into(),
                 Some("newfile") => app.create_new("MYPROG", FileType::Program),
+                Some("tools-raw") => {
+                    app.tools.show_tab(tools::Tab::Raw);
+                    app.tools.push_log("-> fa\n<- 114 bytes: fa 01 00 00 00 6c 00 00 …".into());
+                }
+                Some("tools-message") => app.tools.show_tab(tools::Tab::Message),
+                Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
                 _ => {}
             }
         }

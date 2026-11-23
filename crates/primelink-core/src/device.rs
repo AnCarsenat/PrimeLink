@@ -21,7 +21,9 @@ pub struct DeviceInfo {
 pub struct CalcInfo {
     /// Raw reply, kept because the layout is not fully decoded yet.
     pub raw: Vec<u8>,
-    /// Readable strings found in the reply (name, firmware version, serial...).
+    /// Decoded fields (name, version, serial).
+    pub fields: p::InfoFields,
+    /// Human-readable lines; the first is a display name.
     pub strings: Vec<String>,
 }
 
@@ -107,32 +109,57 @@ impl Calculator {
     pub fn info(&mut self) -> Result<CalcInfo> {
         self.send(&p::encode_simple(p::CMD_GET_INFO))?;
         let raw = self.recv(Expect::Header)?;
-        Ok(CalcInfo { strings: p::info_strings(&raw), raw })
+        Ok(CalcInfo { fields: p::decode_info(&raw), strings: p::info_strings(&raw), raw })
     }
 
-    /// Returns PNG bytes.
+    /// Returns an ordinary PNG (the calculator's RGB555 data is converted to RGB).
     pub fn screenshot(&mut self, fmt: ScreenshotFormat) -> Result<Vec<u8>> {
         self.send(&p::encode_screenshot(fmt))?;
         let msg = self.recv(Expect::Header)?;
-        p::decode_screenshot(msg, fmt)
+        p::fix_screenshot_png(&p::decode_screenshot(msg, fmt)?)
     }
 
+    /// Send one object. The calculator sends no reply on current firmware, so success is not
+    /// known here: use [`Self::push_verified`] to check.
     pub fn push(&mut self, f: &PrimeFile) -> Result<()> {
         let msg = p::encode_send_file(f)?;
         self.send(&msg)?;
-        // The calc answers with a short status; libhpcalcs only drains it.
-        match self.recv(Expect::Fixed(1)) {
+        // libhpcalcs expected a short status; a real G1-era Prime on recent firmware sends
+        // none. Wait briefly in case some firmware does, without stalling for the full timeout.
+        let old = self.timeout;
+        self.timeout = Duration::from_millis(400);
+        let r = self.recv(Expect::Fixed(1));
+        self.timeout = old;
+        match r {
             Ok(r) => log::debug!("push status: {r:02x?}"),
-            Err(Error::Timeout) => log::warn!("no status after push (may still have succeeded)"), // marked stale
+            Err(Error::Timeout) => {
+                self.stale = false; // nothing was in flight
+                log::debug!("no status after push (normal on current firmware)");
+            }
             Err(e) => return Err(e),
         }
         Ok(())
     }
 
+    /// Send one object, then read the calculator back and check it is there with the same
+    /// content. A full read takes about a second.
+    pub fn push_verified(&mut self, f: &PrimeFile) -> Result<()> {
+        self.push(f)?;
+        let all = self.backup(|_| {})?;
+        match all.iter().find(|g| g.name == f.name && g.kind == f.kind) {
+            Some(g) if same_content(g, f) => Ok(()),
+            Some(_) => Err(Error::Protocol(format!("'{}' is on the calculator but its content differs", f.name))),
+            None => Err(Error::Protocol(format!("'{}' was not found on the calculator after sending", f.name))),
+        }
+    }
+
+    /// Receive one object. The single-file request (`F8`) gets no answer on current firmware,
+    /// so this reads everything (about a second) and picks the object.
     pub fn pull(&mut self, kind: FileType, name: &str) -> Result<PrimeFile> {
-        self.send(&p::encode_request_file(kind, name)?)?;
-        let msg = self.recv(Expect::Header)?;
-        p::decode_file(msg)?.ok_or_else(|| Error::Protocol(format!("calculator sent no file for '{name}'")))
+        self.backup(|_| {})?
+            .into_iter()
+            .find(|f| f.name == name && f.kind == kind)
+            .ok_or_else(|| Error::File(format!("no {} named '{name}' on the calculator", kind.label().to_lowercase())))
     }
 
     /// Receive every object on the calculator. Also used to list contents, since no
@@ -176,6 +203,20 @@ impl Calculator {
         self.send(msg)?;
         self.recv(expect)
     }
+}
+
+/// Equal content, ignoring the trailing UTF-16 NUL the calculator appends to text objects.
+fn same_content(a: &PrimeFile, b: &PrimeFile) -> bool {
+    let trim = |f: &PrimeFile| -> Vec<u8> {
+        let mut d = f.data.clone();
+        if f.kind.is_text() {
+            while d.len() >= 2 && d[d.len() - 2..] == [0, 0] {
+                d.truncate(d.len() - 2);
+            }
+        }
+        d
+    };
+    trim(a) == trim(b)
 }
 
 #[cfg(test)]
