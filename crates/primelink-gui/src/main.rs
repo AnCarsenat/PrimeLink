@@ -1,5 +1,6 @@
 mod community;
 mod highlight;
+mod logging;
 mod tools;
 mod worker;
 
@@ -25,7 +26,7 @@ const SC_REFRESH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key:
 const SC_CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 
 fn main() -> eframe::Result<()> {
-    env_logger::init();
+    logging::init();
     let forced_size: Option<[f32; 2]> = std::env::var("PRIMELINK_UI_SIZE").ok().and_then(|s| {
         let (w, h) = s.split_once('x')?;
         Some([w.parse().ok()?, h.parse().ok()?])
@@ -478,11 +479,12 @@ impl App {
                 .response
                 .on_hover_text("Backup and restore");
             });
-            // Tools stay reachable while the folder view is on (to close it).
-            ui.add_enabled_ui(connected && !self.busy, |ui| {
+            // Tools menu is always open: the log is needed most when something went wrong.
+            {
                 let tools_label = if compact { "🛠".to_string() } else { "🛠 Tools ▾".to_string() };
+                let ready = connected && !self.busy;
                 ui.menu_button(tools_label, |ui| {
-                    let free = self.mounted.is_none();
+                    let free = ready && self.mounted.is_none();
                     if ui.add_enabled(free, egui::Button::new("🕒 Set clock")).on_hover_text("Set the calculator clock to this computer's time").clicked() {
                         self.request(Request::SetTime);
                     }
@@ -495,11 +497,14 @@ impl App {
                     if ui.add_enabled(free, egui::Button::new("🔧 Raw command…")).clicked() {
                         self.tools.show_tab(tools::Tab::Raw);
                     }
-                    if ui.button("ℹ Calculator info").clicked() {
+                    if ui.button("📜 Log…").on_hover_text("What PrimeLink did; optional USB traffic recording").clicked() {
+                        self.tools.show_tab(tools::Tab::Log);
+                    }
+                    if ui.add_enabled(connected, egui::Button::new("ℹ Calculator info")).clicked() {
                         self.show_info = true;
                     }
                     #[cfg(target_os = "linux")]
-                    {
+                    ui.add_enabled_ui(ready, |ui| {
                         ui.separator();
                         match &self.mounted {
                             None => {
@@ -519,11 +524,11 @@ impl App {
                                 }
                             }
                         }
-                    }
+                    });
                 })
                 .response
-                .on_hover_text("Clock, message, key press, raw command, folder view");
-            });
+                .on_hover_text("Clock, message, key press, raw command, log, folder view");
+            }
             let label = if compact { "🌐".to_string() } else { "🌐 Community".to_string() };
             ui.toggle_value(&mut self.show_community, label)
                 .on_hover_text("Programs shared by others (hpcalc.org, GitHub), and sharing your own");
@@ -1279,7 +1284,7 @@ impl eframe::App for App {
     }
 }
 
-fn open_in_file_manager(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn open_in_file_manager(dir: &std::path::Path) -> std::io::Result<()> {
     let cmd = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -1500,6 +1505,7 @@ impl Snapshot {
                     app.tools.push_log("-> fa\n<- 114 bytes: fa 01 00 00 00 6c 00 00 …".into());
                 }
                 Some("tools-message") => app.tools.show_tab(tools::Tab::Message),
+                Some("tools-log") => app.tools.show_tab(tools::Tab::Log),
                 Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
                 Some("community") => app.show_community = true,
                 _ => {}

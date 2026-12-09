@@ -167,13 +167,12 @@ pub fn resolve(id: &str) -> Option<Item> {
             return None;
         }
         (Source::HpCalc, format!("{}{p}.zip", hpcalc::INDEX_URL), hpcalc::INDEX_URL.to_string())
-    } else if let Some(r) = id.strip_prefix("gh:") {
+    } else {
+        let r = id.strip_prefix("gh:")?;
         if !safe(r) || r.matches('/').count() != 1 {
             return None;
         }
         (Source::GitHub, format!("https://api.github.com/repos/{r}/zipball"), format!("https://github.com/{r}"))
-    } else {
-        return None;
     };
     Some(Item {
         source,

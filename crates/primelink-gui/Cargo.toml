@@ -10,7 +10,7 @@ primelink-community = { path = "../primelink-community" }
 eframe = { version = "0.37", features = ["persistence"] }
 rfd = "0.18"
 image = { version = "0.25", default-features = false, features = ["png"] }
-env_logger.workspace = true
+dirs = "7"
 log.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

@@ -145,6 +145,7 @@ impl Calculator {
     /// known here: use [`Self::push_verified`] to check.
     pub fn push(&mut self, f: &PrimeFile) -> Result<()> {
         let msg = p::encode_send_file(f)?;
+        log::debug!("send {} ({:?}): {} data bytes, message {} bytes", f.name, f.kind, f.data.len(), msg.len());
         self.send(&msg)?;
         // libhpcalcs expected a short status; a real G1-era Prime on recent firmware sends
         // none. Wait briefly in case some firmware does, without stalling for the full timeout.
@@ -199,6 +200,7 @@ impl Calculator {
             };
             match p::decode_file(msg)? {
                 Some(f) => {
+                    log::debug!("received {} ({:?}, {} bytes, crc {})", f.name, f.kind, f.data.len(), if f.crc_ok { "ok" } else { "BAD" });
                     progress(&f);
                     files.push(f);
                 }

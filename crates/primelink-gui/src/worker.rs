@@ -93,6 +93,7 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                     match (&calc, found.first()) {
                         (None, Some(info)) => match Calculator::open(info) {
                             Ok(c) => {
+                                log::info!("connected {:04x}:{:04x} {}", info.vid, info.pid, info.path);
                                 last_open_error = None;
                                 calc = Some((info.clone(), c));
                                 send(Event::Connected(info.clone()));
@@ -100,6 +101,7 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                             Err(e) => {
                                 let msg = e.to_string();
                                 if last_open_error.as_ref() != Some(&msg) {
+                                    log::warn!("cannot open {}: {msg}", info.path);
                                     send(Event::Error(msg.clone()));
                                     last_open_error = Some(msg);
                                 }
@@ -107,6 +109,7 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                         },
                         (Some((cur, _)), first) if first.map(|f| &f.path) != Some(&cur.path) => {
                             calc = None;
+                            log::info!("disconnected");
                             send(Event::Disconnected);
                         }
                         _ => {}
@@ -164,6 +167,7 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
             };
             send(Event::Busy(true));
             if let Err(e) = handle(c, req, &send) {
+                log::error!("{e}");
                 send(Event::Error(e.to_string()));
             }
             send(Event::Busy(false));
@@ -189,20 +193,81 @@ fn read_all(c: &mut Calculator, send: &dyn Fn(Event)) -> primelink_core::Result<
 fn verify(c: &mut Calculator, sent: &[PrimeFile], send: &dyn Fn(Event)) -> primelink_core::Result<()> {
     send(Event::Status("Checking the calculator…".into()));
     let on_calc = read_all(c, send)?;
-    let missing: Vec<String> = sent
+    log::info!("read back {} objects to check {} sent", on_calc.len(), sent.len());
+    let problems: Vec<String> = sent
         .iter()
-        .filter(|f| {
-            !on_calc
-                .iter()
-                .any(|g| g.name == f.name && g.kind == f.kind && g.same_content(f))
+        .filter_map(|f| {
+            let p = check_one(f, &on_calc)?;
+            log::warn!("check failed for {} ({:?}): {p}", f.name, f.kind);
+            Some(format!("{}: {p}", f.disk_name()))
         })
-        .map(PrimeFile::disk_name)
         .collect();
     send(Event::Files(on_calc));
-    if missing.is_empty() {
+    if problems.is_empty() {
+        log::info!("all {} objects confirmed on the calculator", sent.len());
         Ok(())
     } else {
-        Err(primelink_core::Error::Protocol(format!("not found on the calculator after sending: {}", missing.join(", "))))
+        Err(primelink_core::Error::Protocol(format!(
+            "the calculator doesn't have what was sent. {} (details in Tools → Log)",
+            problems.join("; ")
+        )))
+    }
+}
+
+/// Why `f` isn't confirmed on the calculator, or `None` if it is.
+fn check_one(f: &PrimeFile, on_calc: &[PrimeFile]) -> Option<String> {
+    if let Some(g) = on_calc.iter().find(|g| g.name == f.name && g.kind == f.kind) {
+        if g.same_content(f) {
+            return None;
+        }
+        log::debug!("sent    {} bytes: {}", f.data.len(), preview(&f.data));
+        log::debug!("on calc {} bytes: {}", g.data.len(), preview(&g.data));
+        return Some(format!("present but different (sent {} bytes, calculator has {})", f.data.len(), g.data.len()));
+    }
+    if let Some(g) = on_calc.iter().find(|g| g.name == f.name) {
+        return Some(format!("not found as {}, but there is a {} with that name", f.kind.label(), g.kind.label()));
+    }
+    let lower = f.name.to_lowercase();
+    let similar: Vec<String> = on_calc
+        .iter()
+        .filter(|g| {
+            let n = g.name.to_lowercase();
+            n.contains(&lower) || lower.contains(n.trim_start_matches('&'))
+        })
+        .map(|g| format!("{} ({})", g.name, g.kind.label()))
+        .take(5)
+        .collect();
+    Some(if similar.is_empty() {
+        "not found (the calculator ignored it)".to_string()
+    } else {
+        format!("not found; similar names on the calculator: {}", similar.join(", "))
+    })
+}
+
+/// First bytes in hex, for the log.
+fn preview(d: &[u8]) -> String {
+    let hex: Vec<String> = d.iter().take(48).map(|b| format!("{b:02x}")).collect();
+    format!("{}{}", hex.join(" "), if d.len() > 48 { " …" } else { "" })
+}
+
+fn describe(r: &Request) -> String {
+    match r {
+        Request::Info => "info".into(),
+        Request::Screenshot(f) => format!("screenshot {f:?}"),
+        Request::List => "read all".into(),
+        Request::Push(p) => format!("send {} file(s): {}", p.len(), p.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
+        Request::PushFile(f) => format!("send edited {}", f.disk_name()),
+        Request::PushObjects(v) => format!("send {} downloaded object(s)", v.len()),
+        Request::Backup(d) => format!("backup to {}", d.display()),
+        Request::Restore(d) => format!("restore from {}", d.display()),
+        Request::SetTime => "set clock".into(),
+        Request::Chat(_) => "message".into(),
+        Request::Key(k) => format!("key {k}"),
+        Request::Raw { bytes, .. } => format!("raw {} bytes", bytes.len()),
+        #[cfg(target_os = "linux")]
+        Request::Mount(d) => format!("mount {}", d.display()),
+        #[cfg(target_os = "linux")]
+        Request::Unmount => "unmount".into(),
     }
 }
 
@@ -226,6 +291,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 
 fn push_all(c: &mut Calculator, files: &[PrimeFile], send: &dyn Fn(Event)) -> primelink_core::Result<()> {
     for (i, f) in files.iter().enumerate() {
+        log::info!("sending {} ({:?}, {} bytes) {}/{}", f.name, f.kind, f.data.len(), i + 1, files.len());
         send(Event::Status(format!("Sending {} ({}/{})…", f.disk_name(), i + 1, files.len())));
         c.push(f).map_err(|e| {
             primelink_core::Error::File(format!(
@@ -244,6 +310,7 @@ fn plural(n: usize, word: &str) -> String {
 }
 
 fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_core::Result<()> {
+    log::info!("request: {}", describe(&req));
     match req {
         Request::Info => send(Event::Info(c.info()?.strings)),
         Request::Screenshot(fmt) => send(Event::Screenshot(c.screenshot(fmt)?)),

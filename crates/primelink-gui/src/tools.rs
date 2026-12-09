@@ -9,6 +9,7 @@ pub enum Tab {
     Message,
     Key,
     Raw,
+    Log,
 }
 
 #[derive(Default)]
@@ -21,6 +22,7 @@ pub struct Tools {
     raw_fixed: bool,
     raw_fixed_len: String,
     log: Vec<String>,
+    log_filter: String,
 }
 
 impl Tools {
@@ -54,8 +56,13 @@ impl Tools {
                     ui.selectable_value(&mut self.tab, Tab::Message, "💬 Message");
                     ui.selectable_value(&mut self.tab, Tab::Key, "⌨ Key press");
                     ui.selectable_value(&mut self.tab, Tab::Raw, "🔧 Raw command");
+                    ui.selectable_value(&mut self.tab, Tab::Log, "📜 Log");
                 });
                 ui.separator();
+                if self.tab == Tab::Log {
+                    self.log_ui(ui);
+                    return;
+                }
                 ui.add_enabled_ui(enabled, |ui| match self.tab {
                     Tab::Message => {
                         ui.label("Show a text message on the calculator.");
@@ -133,6 +140,7 @@ impl Tools {
                             ui.ctx().copy_text(self.log.join("\n"));
                         }
                     }
+                    Tab::Log => {}
                 });
                 if !enabled {
                     ui.weak("Connect a calculator (and close the folder view) to use these tools.");
@@ -140,6 +148,55 @@ impl Tools {
             });
         self.open = open;
         out
+    }
+}
+
+impl Tools {
+    fn log_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let mut usb = crate::logging::usb();
+            if ui
+                .checkbox(&mut usb, "Record USB traffic")
+                .on_hover_text("Every message to and from the calculator, in hex. Large; turn on to diagnose a problem.")
+                .changed()
+            {
+                crate::logging::set_usb(usb);
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.log_filter).hint_text("filter").desired_width(140.0));
+            if ui.button("📋 Copy").clicked() {
+                let f = self.log_filter.to_lowercase();
+                let text: Vec<String> =
+                    crate::logging::lines().into_iter().filter(|l| f.is_empty() || l.to_lowercase().contains(&f)).collect();
+                ui.ctx().copy_text(text.join("\n"));
+            }
+            if ui.button("Clear").on_hover_text("Clear this view (the log file is kept)").clicked() {
+                crate::logging::clear_view();
+            }
+            if let Some(dir) = crate::logging::log_dir() {
+                if ui.button("🗁 Log folder").on_hover_text(dir.display().to_string()).clicked() {
+                    let _ = crate::open_in_file_manager(&dir);
+                }
+            }
+        });
+        if let Some(p) = crate::logging::file_path() {
+            ui.weak(format!("Saved to {}", p.display()));
+        }
+        ui.weak("Logs include your calculator's name and serial number: check before sharing them.");
+        let f = self.log_filter.to_lowercase();
+        let lines = crate::logging::lines();
+        egui::ScrollArea::both().max_height(380.0).stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+            for l in lines.iter().filter(|l| f.is_empty() || l.to_lowercase().contains(&f)) {
+                let color = if l.contains(" ERROR ") {
+                    ui.visuals().error_fg_color
+                } else if l.contains(" WARN ") {
+                    ui.visuals().warn_fg_color
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.add(egui::Label::new(egui::RichText::new(l).monospace().color(color)).extend());
+            }
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
 
