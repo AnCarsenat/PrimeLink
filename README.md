@@ -19,6 +19,8 @@ on Windows and macOS.
 | Firmware update | research phase, see [docs/FIRMWARE.md](docs/FIRMWARE.md) |
 | Calculator as a folder (FUSE mount) | implemented on Linux: programs as `.ppl`, notes as `.txt`, compiled programs without extension; edit in place with any editor. Delete refused (protocol unknown) |
 | Simulated calculator for testing (`--fake`, `PRIMELINK_FAKE=1`) | implemented |
+| Community programs: browse/download hpcalc.org and GitHub (`hp-prime` topic), share your own ([docs/COMMUNITY.md](docs/COMMUNITY.md)) | implemented |
+| HP Prime G2 (USB `2441`, 1024-byte reports) | supported in code, not yet tested on hardware |
 
 > **Tested on one real calculator** (USB id `03f0:1541`, current firmware): info, screenshots,
 > full read, sending files with read-back check, folder mount and GUI all work. See
@@ -55,6 +57,8 @@ primelink push ./MyProg.ppl ./Todo.txt ./ROCKET   # .ppl program, .txt note, no 
 primelink backup -o prime-backup/
 primelink set-time
 primelink mount ~/HPPrime              # calculator as a folder until Ctrl-C (Linux)
+primelink community list 2048          # programs shared on hpcalc.org and GitHub
+primelink share MyGame.ppl             # publish your program (GitHub repo tagged hp-prime)
 primelink --fake ls                    # any command against a simulated calculator
 primelink -v raw "fa"                  # debug: send hex, dump every USB report
 ```
@@ -66,6 +70,7 @@ crates/primelink-core   USB transport (hidapi), framing, CRC, commands, file typ
 crates/primelink-cli    `primelink` binary
 crates/primelink-gui    `primelink-gui` binary (egui); PRIMELINK_FAKE=1 for a simulated calculator
 crates/primelink-fs     FUSE filesystem (Linux)
+crates/primelink-community  hpcalc.org / GitHub browsing, downloads, sharing
 docs/                   protocol notes, firmware research, plans
 packaging/              udev rule
 ```
@@ -75,6 +80,8 @@ packaging/              udev rule
 | File | Content |
 |---|---|
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | USB protocol: framing, CRC, commands, file layout |
+| [docs/COMMUNITY.md](docs/COMMUNITY.md) | Browsing and sharing programs |
+| [docs/CK_PARITY.md](docs/CK_PARITY.md) | Connectivity Kit feature checklist |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Firmware update research plan and safety rules |
 | [docs/PLAN.md](docs/PLAN.md) | Roadmap |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crate layout, threading |

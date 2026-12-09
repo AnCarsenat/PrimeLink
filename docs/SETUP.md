@@ -24,7 +24,7 @@ Write the product ID `XXXX` in [PROTOCOL.md](PROTOCOL.md).
 
 `packaging/70-hp-prime.rules`:
 
-(see the file: covers PIDs `0441` and `1541`, the two normal-mode IDs known so far)
+(see the file: covers `0441` and `1541` (original Prime) and `2441` (Prime G2))
 
 Install:
 

@@ -75,12 +75,23 @@ fn encode_file_msg(cmd: u8, kind: FileType, name: &str, data: &[u8]) -> Result<V
 }
 
 pub fn encode_send_file(f: &PrimeFile) -> Result<Vec<u8>> {
+    // Compiled programs share the Program type but are not text: send their bytes untouched.
+    if !f.kind.is_text() || crate::naming::decode_text(&f.data).is_none() {
+        return encode_file_msg(CMD_FILE, f.kind, &f.name, &f.data);
+    }
     let mut data = f.data.as_slice();
     // Old firmware chokes on a UTF-16LE BOM.
-    if f.kind.is_text() && data.starts_with(&[0xFF, 0xFE]) {
+    if data.starts_with(&[0xFF, 0xFE]) {
         data = &data[2..];
     }
-    encode_file_msg(CMD_FILE, f.kind, &f.name, data)
+    // Text must end with a UTF-16 NUL. Without it, a Prime G2 (firmware V2.060.650) stores
+    // 12 extra bytes of leftover memory after the source, different on every read; the
+    // original Prime added the NUL itself.
+    let mut text = data.to_vec(); // even length: decode_text accepted it as UTF-16
+    if !text.ends_with(&[0, 0]) {
+        text.extend([0, 0]);
+    }
+    encode_file_msg(CMD_FILE, f.kind, &f.name, &text)
 }
 
 pub fn encode_request_file(kind: FileType, name: &str) -> Result<Vec<u8>> {
@@ -252,17 +263,19 @@ mod tests {
     fn send_file_layout() {
         let f = PrimeFile::from_text("AB", FileType::Program, "X");
         let m = encode_send_file(&f).unwrap();
-        // header
-        assert_eq!(&m[..6], &[0xF7, 0x01, 0, 0, 0, 4 + 4 + 2]);
+        // header: size = type + namelen + crc(2) + name(4) + "X\0" (4)
+        assert_eq!(&m[..6], &[0xF7, 0x01, 0, 0, 0, 4 + 4 + 4]);
         assert_eq!(m[6], 0x06);
         assert_eq!(m[7], 4);
         assert_eq!(&m[10..14], &[b'A', 0, b'B', 0]);
-        assert_eq!(&m[14..], &[b'X', 0]);
-        // CRC over first `size` bytes with crc field zeroed
+        // Text is NUL-terminated.
+        assert_eq!(&m[14..], &[b'X', 0, 0, 0]);
+        // CRC over the first `size` bytes with the crc field zeroed
+        let size = m.len() - 6;
         let mut z = m.clone();
         z[8] = 0;
         z[9] = 0;
-        assert_eq!(u16::from_le_bytes([m[8], m[9]]), crc16(&z[..10]));
+        assert_eq!(u16::from_le_bytes([m[8], m[9]]), crc16(&z[..size]));
     }
 
     #[test]
@@ -270,7 +283,21 @@ mod tests {
         let f = PrimeFile::from_text("Hello", FileType::Note, "some note text");
         let m = encode_send_file(&f).unwrap();
         let back = decode_file(m).unwrap().unwrap();
-        assert_eq!(back, f);
+        assert_eq!((back.name.as_str(), back.kind, back.text()), (f.name.as_str(), f.kind, f.text()));
+        assert!(back.crc_ok);
+    }
+
+    #[test]
+    fn text_nul_terminated_once() {
+        let mut f = PrimeFile::from_text("P", FileType::Program, "AB");
+        let once = encode_send_file(&f).unwrap();
+        f.data.extend([0, 0]);
+        assert_eq!(encode_send_file(&f).unwrap(), once, "existing terminator not doubled");
+        // Binary objects are sent untouched.
+        let elf = vec![0x7F, b'E', b'L', b'F', 0x01, 0x01, 0x01, 0x00, 0x00];
+        let bin = PrimeFile::new("R", FileType::Program, elf.clone());
+        let m = encode_send_file(&bin).unwrap();
+        assert_eq!(&m[m.len() - elf.len()..], &elf[..]);
     }
 
     #[test]
@@ -278,7 +305,8 @@ mod tests {
         let mut f = PrimeFile::from_text("P", FileType::Program, "A");
         f.data.splice(0..0, [0xFF, 0xFE]);
         let m = encode_send_file(&f).unwrap();
-        assert_eq!(&m[m.len() - 2..], &[b'A', 0]);
+        assert_eq!(&m[m.len() - 4..], &[b'A', 0, 0, 0]);
+        assert_eq!(&m[12..14], &[b'A', 0], "BOM removed");
     }
 
     #[test]

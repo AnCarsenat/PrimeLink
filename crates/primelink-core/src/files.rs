@@ -151,6 +151,25 @@ impl PrimeFile {
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
 
+    /// Same object content as `other`, as far as a read-back can tell: text objects ignore the
+    /// trailing UTF-16 NULs the calculator keeps or adds; anything else (including compiled
+    /// programs) must match byte for byte.
+    pub fn same_content(&self, other: &PrimeFile) -> bool {
+        fn trimmed(d: &[u8]) -> &[u8] {
+            let mut d = d.strip_prefix(&[0xFF, 0xFE][..]).unwrap_or(d);
+            while d.len() >= 2 && d[d.len() - 2..] == [0, 0] {
+                d = &d[..d.len() - 2];
+            }
+            d
+        }
+        let text = |f: &PrimeFile| f.kind.is_text() && crate::naming::decode_text(&f.data).is_some();
+        if text(self) && text(other) {
+            trimmed(&self.data) == trimmed(&other.data)
+        } else {
+            self.data == other.data
+        }
+    }
+
     /// File name used on disk and in the folder mount (see [`crate::naming`]).
     pub fn disk_name(&self) -> String {
         crate::naming::to_file(self).1
@@ -188,6 +207,21 @@ mod tests {
             }
             assert_eq!(FileType::from_byte(b).to_byte(), b);
         }
+    }
+
+    #[test]
+    fn same_content_rules() {
+        let a = PrimeFile::from_text("P", FileType::Program, "EXPORT P()");
+        let mut b = a.clone();
+        b.data.extend([0, 0]);
+        assert!(a.same_content(&b), "calculator's trailing NUL ignored");
+        let mut c = a.clone();
+        c.data.extend([b'0', 0, 0x68, 0xd4]); // G2 junk trailer
+        assert!(!a.same_content(&c));
+        let bin = PrimeFile::new("R", FileType::Program, vec![0x7F, b'E', b'L', b'F', 1, 1, 1, 0, 0]);
+        let mut bin2 = bin.clone();
+        bin2.data.extend([0, 0]);
+        assert!(!bin.same_content(&bin2), "compiled programs compared byte for byte");
     }
 
     #[test]

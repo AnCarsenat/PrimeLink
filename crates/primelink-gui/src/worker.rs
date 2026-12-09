@@ -15,6 +15,8 @@ pub enum Request {
     Push(Vec<PathBuf>),
     /// Send an object edited in the GUI, then read back to confirm.
     PushFile(PrimeFile),
+    /// Send objects downloaded from the community view, then read back to confirm.
+    PushObjects(Vec<PrimeFile>),
     Backup(PathBuf),
     /// Send every file of a backup folder (as written by Backup).
     Restore(PathBuf),
@@ -192,7 +194,7 @@ fn verify(c: &mut Calculator, sent: &[PrimeFile], send: &dyn Fn(Event)) -> prime
         .filter(|f| {
             !on_calc
                 .iter()
-                .any(|g| g.name == f.name && g.kind == f.kind && g.text() == f.text() && (f.kind.is_text() || g.data == f.data))
+                .any(|g| g.name == f.name && g.kind == f.kind && g.same_content(f))
         })
         .map(PrimeFile::disk_name)
         .collect();
@@ -255,6 +257,10 @@ fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_c
             let files = paths.iter().map(|p| PrimeFile::load(p)).collect::<Result<Vec<_>, _>>()?;
             push_all(c, &files, send)?;
             send(Event::Done(format!("Sent {}, checked on the calculator", plural(files.len(), "file"))));
+        }
+        Request::PushObjects(files) => {
+            push_all(c, &files, send)?;
+            send(Event::Done(format!("Sent {}, checked on the calculator", plural(files.len(), "object"))));
         }
         Request::PushFile(f) => {
             push_all(c, std::slice::from_ref(&f), send)?;

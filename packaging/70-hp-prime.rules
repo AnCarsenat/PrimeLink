@@ -1,6 +1,8 @@
-# HP Prime (G1/G2): give the logged-in user access to the HID device.
-# PIDs 0441 and 1541 are the two normal-mode IDs known from libhpcalcs.
+# HP Prime: give the logged-in user access to the HID device.
+# 0441 and 1541: original Prime (older / newer firmware). 2441: Prime G2.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0441", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="1541", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="2441", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="usb",    ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0441", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="usb",    ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="1541", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb",    ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="2441", MODE="0660", TAG+="uaccess"

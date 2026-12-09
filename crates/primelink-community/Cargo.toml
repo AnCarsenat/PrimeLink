@@ -1,0 +1,17 @@
+[package]
+name = "primelink-community"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Browse, download and share HP Prime programs (hpcalc.org, GitHub)"
+
+[dependencies]
+primelink-core.workspace = true
+# rustls with the `ring` crypto backend: avoids aws-lc (needs CMake/NASM on Windows).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+serde_json = "1"
+thiserror.workspace = true
+log.workspace = true

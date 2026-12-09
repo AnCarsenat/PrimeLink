@@ -1,3 +1,4 @@
+mod community;
 mod highlight;
 mod tools;
 mod worker;
@@ -102,6 +103,8 @@ struct App {
     theme: ThemePreference,
     snapshot: Option<Snapshot>,
     tools: tools::Tools,
+    community: community::Community,
+    show_community: bool,
     shot_format: ScreenshotFormat,
     /// Folder view (Linux): mountpoint while the calculator is shown as a folder.
     mounted: Option<PathBuf>,
@@ -152,6 +155,8 @@ impl App {
             theme,
             snapshot: Snapshot::from_env(),
             tools: tools::Tools::default(),
+            community: community::Community::default(),
+            show_community: false,
             shot_format: ScreenshotFormat::default(),
             mounted: None,
         }
@@ -310,6 +315,7 @@ impl App {
     }
 
     fn open_file(&mut self, f: &PrimeFile) {
+        self.show_community = false;
         self.selected = Some((f.name.clone(), f.kind));
         self.editor = f
             .kind
@@ -518,6 +524,9 @@ impl App {
                 .response
                 .on_hover_text("Clock, message, key press, raw command, folder view");
             });
+            let label = if compact { "🌐".to_string() } else { "🌐 Community".to_string() };
+            ui.toggle_value(&mut self.show_community, label)
+                .on_hover_text("Programs shared by others (hpcalc.org, GitHub), and sharing your own");
             ui.add_enabled(false, btn("⚡", "Update firmware")).on_disabled_hover_text(
                 "Update firmware: not available yet, the update protocol is still being reverse engineered",
             );
@@ -1218,7 +1227,15 @@ impl eframe::App for App {
             .min_size(200.0)
             .show(root, |ui| self.browser(ui));
         egui::CentralPanel::default().show(root, |ui| {
-            if self.mounted.is_some() {
+            if self.show_community {
+                let can_send = connected && !self.busy && self.mounted.is_none();
+                for a in self.community.ui(ui, can_send) {
+                    match a {
+                        community::Action::Send(files) => self.request(Request::PushObjects(files)),
+                        community::Action::Toast(t, err) => self.toast(t, err),
+                    }
+                }
+            } else if self.mounted.is_some() {
                 self.mounted_view(ui);
             } else if self.selected.is_some() {
                 self.file_view(ui);
@@ -1446,7 +1463,16 @@ impl Snapshot {
         if !(app.listed && app.shot_tex.is_some() && !app.busy) {
             return Some(self);
         }
+        // Community view: wait for its downloads before capturing.
+        if self.frames > 5 && app.show_community && app.community.busy() {
+            return Some(self);
+        }
         self.frames += 1;
+        if self.frames == 7 && app.show_community {
+            if let Ok(id) = std::env::var("PRIMELINK_UI_COMMUNITY") {
+                app.community.open_id(ctx, &id);
+            }
+        }
         if self.frames == 5 {
             if let Some(f) = self
                 .select
@@ -1475,6 +1501,7 @@ impl Snapshot {
                 }
                 Some("tools-message") => app.tools.show_tab(tools::Tab::Message),
                 Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
+                Some("community") => app.show_community = true,
                 _ => {}
             }
         }

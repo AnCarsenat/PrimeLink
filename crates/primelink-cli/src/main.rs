@@ -90,6 +90,53 @@ enum Cmd {
         #[arg(default_value = "HPPrime")]
         mountpoint: PathBuf,
     },
+    /// Browse and download programs shared on hpcalc.org and GitHub
+    #[command(subcommand)]
+    Community(CommunityCmd),
+    /// Share your programs: creates a public GitHub repository tagged hp-prime
+    Share {
+        files: Vec<PathBuf>,
+        /// Repository name (default: hp-prime-<first file>)
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(short, long, default_value = "")]
+        description: String,
+        /// Don't ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CommunityCmd {
+    /// List entries, optionally filtered by words
+    List {
+        query: Vec<String>,
+        /// Only one source
+        #[arg(long, value_enum)]
+        source: Option<SourceArg>,
+    },
+    /// Show what an entry contains (id from `community list`, e.g. hpcalc:games/bejeweled)
+    Show { id: String },
+    /// Download an entry: save its files and/or send them to the calculator
+    Get {
+        id: String,
+        /// Save the sendable files into this folder
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Send the readable programs and notes to the calculator
+        #[arg(long)]
+        send: bool,
+        /// Also send what can't be reviewed (compiled programs, kit files, apps)
+        #[arg(long)]
+        include_unreviewed: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SourceArg {
+    Hpcalc,
+    Github,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -201,7 +248,7 @@ fn run(cli: Cli) -> Result<()> {
                 for f in &loaded {
                     let found = on_calc.iter().find(|g| g.name == f.name && g.kind == f.kind);
                     match found {
-                        Some(g) if g.text() == f.text() && (f.kind.is_text() || g.data == f.data) => {}
+                        Some(g) if g.same_content(f) => {}
                         Some(_) => bail!("{} arrived with different content", f.disk_name()),
                         None => bail!("{} was not found on the calculator after sending", f.disk_name()),
                     }
@@ -254,6 +301,35 @@ fn run(cli: Cli) -> Result<()> {
             drop(session);
             println!("unmounted");
         }
+        Cmd::Community(c) => community(c, cli.timeout, cli.fake)?,
+        Cmd::Share { files, repo, description, yes } => {
+            use primelink_community::share;
+            let req = share::ShareRequest {
+                repo: repo.unwrap_or_else(|| share::default_repo_name(&files)),
+                description,
+                files,
+            };
+            req.validate()?;
+            if !share::gh_ready() {
+                println!("{}", share::manual_steps(&req));
+                return Ok(());
+            }
+            if !yes {
+                println!(
+                    "This creates a PUBLIC repository \"{}\" on your GitHub account with {} file(s), \
+                     tagged hp-prime. Continue? [y/N]",
+                    req.repo,
+                    req.files.len()
+                );
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    bail!("cancelled");
+                }
+            }
+            let url = share::share_with_gh(&req)?;
+            println!("shared: {url}");
+        }
         Cmd::Firmware => {
             bail!(
                 "firmware update is not implemented yet: the update protocol has not been \
@@ -285,6 +361,94 @@ fn parse_hex(s: &str) -> Result<Vec<u8>> {
         bail!("no bytes given");
     }
     Ok(out)
+}
+
+fn community(cmd: CommunityCmd, timeout: u64, fake: bool) -> Result<()> {
+    use primelink_community as pc;
+    match cmd {
+        CommunityCmd::List { query, source } => {
+            let (items, errors) = match source {
+                Some(SourceArg::Hpcalc) => (pc::hpcalc::list()?, vec![]),
+                Some(SourceArg::Github) => (pc::github::list()?, vec![]),
+                None => pc::browse_all(),
+            };
+            for e in &errors {
+                eprintln!("warning: {e}");
+            }
+            let q = query.join(" ");
+            let shown: Vec<_> = items.iter().filter(|i| pc::matches(i, &q)).collect();
+            for i in &shown {
+                println!("{:<40} {:<32} {}", i.id(), truncate(&i.title, 32), truncate(&i.author, 30));
+            }
+            eprintln!("{} of {} entries", shown.len(), items.len());
+        }
+        CommunityCmd::Show { id } => {
+            let item = pc::resolve(&id).with_context(|| format!("unknown id '{id}' (use hpcalc:... or gh:owner/repo)"))?;
+            let candidates = pc::fetch(&item)?;
+            if candidates.is_empty() {
+                println!("nothing that can be sent to a calculator");
+            }
+            for c in &candidates {
+                println!(
+                    "{:<32} {:<30} {}{}",
+                    c.kind.label(),
+                    c.name,
+                    if c.reviewable { "" } else { "[not reviewable] " },
+                    c.path
+                );
+                if let Some(n) = &c.note {
+                    println!("    {n}");
+                }
+            }
+        }
+        CommunityCmd::Get { id, output, send, include_unreviewed } => {
+            let item = pc::resolve(&id).with_context(|| format!("unknown id '{id}'"))?;
+            let candidates = pc::fetch(&item)?;
+            if let Some(dir) = &output {
+                for c in &candidates {
+                    for f in &c.files {
+                        let p = primelink_core::naming::save_tree(f, dir)?;
+                        println!("saved {}", p.display());
+                    }
+                }
+            }
+            if send {
+                let chosen: Vec<_> = candidates.iter().filter(|c| c.reviewable || include_unreviewed).collect();
+                let skipped = candidates.len() - chosen.len();
+                if chosen.is_empty() {
+                    bail!("nothing reviewable to send (use --include-unreviewed to send compiled programs, kit files or apps)");
+                }
+                let mut calc = open(timeout.max(15), fake)?;
+                let files: Vec<PrimeFile> = chosen.iter().flat_map(|c| c.files.clone()).collect();
+                for f in &files {
+                    calc.push(f).with_context(|| format!("sending {}", f.disk_name()))?;
+                    println!("sent {}", f.disk_name());
+                }
+                let on_calc = calc.backup(|_| {})?;
+                for f in &files {
+                    if !on_calc.iter().any(|g| g.name == f.name && g.kind == f.kind && g.same_content(f)) {
+                        bail!("{} is missing or different on the calculator after sending", f.disk_name());
+                    }
+                }
+                println!("verified on the calculator");
+                if skipped > 0 {
+                    println!("{skipped} unreviewable item(s) not sent (use --include-unreviewed)");
+                }
+            }
+            if output.is_none() && !send {
+                bail!("nothing to do: add --output DIR and/or --send");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n - 1).collect::<String>())
+    }
 }
 
 #[cfg(test)]

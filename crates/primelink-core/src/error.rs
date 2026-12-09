@@ -6,6 +6,8 @@ pub enum Error {
     NotFound,
     #[error("cannot open the calculator: {0}{hint}", hint = permission_hint())]
     Open(String),
+    #[error("another PrimeLink window or command is already using this calculator; close it first")]
+    InUse,
     #[error("USB error: {0}")]
     Usb(String),
     #[error("timed out waiting for the calculator")]

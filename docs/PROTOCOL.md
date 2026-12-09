@@ -11,9 +11,22 @@ Legend: ✅ confirmed on a real Prime (USB id `03f0:1541`, product string "Prime
 |---|---|---|
 | USB class | HID, unnumbered reports | ✅ |
 | Vendor ID | `0x03F0` (Hewlett-Packard) | ✅ |
-| Product ID (normal mode) | `0x1541` ✅ (current firmware); `0x0441` 🟡 (older firmware) | ✅ |
+| Product ID (normal mode) | `0x1541` ✅ original Prime, current firmware; `0x0441` 🟡 older firmware; `0x2441` ✅ Prime G2 | ✅ |
 | Product ID (recovery mode) | different, value unknown | ❓ |
-| Report size | 64 bytes (host writes `0x00` report ID + 64 bytes) | ✅ |
+| Report size | 64 bytes on the original Prime, 1024 on the G2 (host writes `0x00` report ID + one report) | ✅ |
+
+## Prime G2
+
+Tested on a Prime G2 (USB `03f0:2441`, product string "Prime G2", firmware `V2.060.650`). ✅
+
+- High-speed USB, **1024-byte** HID reports (report descriptor: 8 bits × 1024, in and out, no
+  report ID). Same framing, `[seq][1023 payload bytes]`. PrimeLink reads the size from the
+  descriptor.
+- Same commands and info layout as the original Prime (info, screenshots, backup, file send).
+- **Text objects must end with a UTF-16 NUL.** Without it the G2 stores 12 extra bytes of
+  leftover memory after the source, different on every read (the original Prime appended the
+  NUL itself). PrimeLink always terminates programs and notes it sends.
+- Its device node gets no automatic user access on Linux: install the udev rule.
 
 ## Framing
 

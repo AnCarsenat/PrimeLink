@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/primelink-core", "crates/primelink-cli", "crates/primelink-gui", "crates/primelink-fs"]
+members = ["crates/primelink-core", "crates/primelink-cli", "crates/primelink-gui", "crates/primelink-fs", "crates/primelink-community"]
 
 [workspace.package]
 version = "0.1.0"

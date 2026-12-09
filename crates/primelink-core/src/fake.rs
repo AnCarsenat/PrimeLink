@@ -5,7 +5,7 @@
 use crate::crc::crc16;
 use crate::error::Result;
 use crate::files::{utf16le, FileType, PrimeFile};
-use crate::packet::{with_header, HEADER_LEN, PAYLOAD_PER_REPORT};
+use crate::packet::{with_header, HEADER_LEN};
 use crate::protocol as p;
 use crate::transport::Transport;
 use std::collections::VecDeque;
@@ -15,6 +15,7 @@ pub struct FakeCalc {
     pub files: Vec<PrimeFile>,
     incoming: Vec<u8>,
     outgoing: VecDeque<Vec<u8>>,
+    report_size: usize,
 }
 
 impl Default for FakeCalc {
@@ -38,17 +39,20 @@ impl FakeCalc {
             PrimeFile::new("ROCKET", FileType::Program, vec![0x7F, b'E', b'L', b'F', 0x01, 0x01, 0x01, 0x00, 0x00]),
             PrimeFile::new("calc.settings", FileType::Settings, vec![0; 16]),
         ];
-        Self { files, incoming: Vec::new(), outgoing: VecDeque::new() }
+        Self { files, incoming: Vec::new(), outgoing: VecDeque::new(), report_size: crate::transport::REPORT_SIZE }
+    }
+
+    /// Simulate a G2 (1024-byte reports) or any other report size.
+    pub fn with_report_size(mut self, size: usize) -> Self {
+        self.report_size = size;
+        self
     }
 
     fn reply(&mut self, msg: &[u8]) {
         let mut seq = 0u8;
-        for chunk in msg.chunks(PAYLOAD_PER_REPORT) {
+        for chunk in msg.chunks(self.report_size - 1) {
             let mut r = vec![seq];
             r.extend_from_slice(chunk);
-            if r.len() < 64 && chunk.len() == PAYLOAD_PER_REPORT {
-                r.resize(64, 0);
-            }
             self.outgoing.push_back(r);
             seq = if seq >= 0xFE { 0 } else { seq + 1 };
         }
@@ -109,8 +113,8 @@ impl FakeCalc {
             }
             p::CMD_FILE => {
                 if let Ok(Some(mut f)) = p::decode_file(msg) {
-                    // Like the real calculator: text gets a trailing UTF-16 NUL, and no reply.
-                    if f.kind.is_text() {
+                    // Like the original Prime: text gets a trailing UTF-16 NUL (if missing), and no reply.
+                    if f.kind.is_text() && !f.data.ends_with(&[0, 0]) {
                         f.data.extend([0, 0]);
                     }
                     self.files.retain(|g| !(g.name == f.name && g.kind == f.kind));
@@ -123,7 +127,12 @@ impl FakeCalc {
 }
 
 impl Transport for FakeCalc {
+    fn report_size(&self) -> usize {
+        self.report_size
+    }
+
     fn write_report(&mut self, data: &[u8]) -> Result<()> {
+        assert!(data.len() <= self.report_size, "report larger than the device's report size");
         if data.first() == Some(&0) {
             self.incoming.clear(); // seq 0 starts a new message
         }
@@ -173,7 +182,16 @@ mod tests {
 
     #[test]
     fn full_session_against_fake() {
-        let mut c = Calculator::with_transport(Box::new(FakeCalc::new()));
+        session(FakeCalc::new());
+    }
+
+    #[test]
+    fn full_session_with_g2_report_size() {
+        session(FakeCalc::new().with_report_size(crate::transport::REPORT_SIZE_G2));
+    }
+
+    fn session(fake: FakeCalc) {
+        let mut c = Calculator::with_transport(Box::new(fake));
         c.timeout = Duration::from_millis(100);
         assert_eq!(c.check_ready().unwrap(), vec![0x01]);
         let info = c.info().unwrap();

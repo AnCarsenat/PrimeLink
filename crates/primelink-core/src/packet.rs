@@ -1,6 +1,7 @@
 //! Framing: split a message into HID reports and reassemble replies.
 //!
-//! Each report is `[seq, payload(63 bytes)]`. `seq` starts at 0 for every message and
+//! Each report is `[seq, payload]`, filling the device's report size (64 bytes on the
+//! original Prime, so 63 bytes of payload; 1024 on the G2, assumed to use the same layout). `seq` starts at 0 for every message and
 //! counts 0..=0xFE then wraps to 0 (0xFF is reserved). Reports starting with 0xFF coming
 //! from the calculator are out-of-band (status/ack) and are skipped during reassembly.
 //!
@@ -11,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::transport::{timeout_err, Transport, REPORT_SIZE};
 use std::time::Duration;
 
+/// Payload per report on the original Prime (64-byte reports).
 pub const PAYLOAD_PER_REPORT: usize = REPORT_SIZE - 1;
 pub const HEADER_LEN: usize = 6;
 
@@ -30,8 +32,9 @@ pub fn with_header(cmd: u8, body: &[u8]) -> Vec<u8> {
 
 pub fn send_message(t: &mut dyn Transport, msg: &[u8]) -> Result<()> {
     let mut seq = 0u8;
-    let mut report = Vec::with_capacity(REPORT_SIZE);
-    let mut chunks = msg.chunks(PAYLOAD_PER_REPORT).peekable();
+    let size = t.report_size();
+    let mut report = Vec::with_capacity(size);
+    let mut chunks = msg.chunks(size - 1).peekable();
     if chunks.peek().is_none() {
         return t.write_report(&[0]);
     }
@@ -96,7 +99,7 @@ pub fn recv_message(t: &mut dyn Transport, expect: Expect, timeout: Duration) ->
             }
         }
 
-        let short = report.len() < REPORT_SIZE;
+        let short = report.len() < t.report_size();
         if short || expected.is_some_and(|e| out.len() >= e) {
             if let Some(e) = expected.filter(|&e| e != usize::MAX) {
                 if out.len() < e {

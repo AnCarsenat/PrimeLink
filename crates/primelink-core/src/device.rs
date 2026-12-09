@@ -35,6 +35,25 @@ pub struct Calculator {
     /// arrive. They are drained before the next command, otherwise they would be read as the
     /// next reply (wrong data or "out of sequence" errors).
     stale: bool,
+    /// Exclusive per-device lock, held while open (released on drop, or by the OS on a crash).
+    _lock: Option<std::fs::File>,
+}
+
+/// Two programs reading the same HID device each get a copy of every reply, so they would
+/// steal and corrupt each other's answers. Only one PrimeLink may use a calculator at a time.
+fn lock_device(path: &str) -> Result<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let safe: String = path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("primelink-{safe}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::InUse),
+        Err(std::fs::TryLockError::Error(e)) => Err(Error::Io(e)),
+    }
 }
 
 impl Calculator {
@@ -56,10 +75,13 @@ impl Calculator {
     }
 
     pub fn open(info: &DeviceInfo) -> Result<Self> {
+        let lock = lock_device(&info.path)?;
         let api = hidapi::HidApi::new()?;
         let path = std::ffi::CString::new(info.path.clone()).map_err(|e| Error::Open(e.to_string()))?;
         let dev = api.open_path(&path).map_err(|e| Error::Open(e.to_string()))?;
-        Ok(Self::with_transport(Box::new(HidTransport::new(dev))))
+        let mut calc = Self::with_transport(Box::new(HidTransport::new(dev, info.pid)));
+        calc._lock = Some(lock);
+        Ok(calc)
     }
 
     /// Open the first calculator found.
@@ -70,7 +92,7 @@ impl Calculator {
     }
 
     pub fn with_transport(t: Box<dyn Transport>) -> Self {
-        Self { t, timeout: Duration::from_secs(8), stale: false }
+        Self { t, timeout: Duration::from_secs(8), stale: false, _lock: None }
     }
 
     fn send(&mut self, msg: &[u8]) -> Result<()> {
@@ -147,7 +169,7 @@ impl Calculator {
         self.push(f)?;
         let all = self.backup(|_| {})?;
         match all.iter().find(|g| g.name == f.name && g.kind == f.kind) {
-            Some(g) if same_content(g, f) => Ok(()),
+            Some(g) if g.same_content(f) => Ok(()),
             Some(_) => Err(Error::Protocol(format!("'{}' is on the calculator but its content differs", f.name))),
             None => Err(Error::Protocol(format!("'{}' was not found on the calculator after sending", f.name))),
         }
@@ -205,20 +227,6 @@ impl Calculator {
     }
 }
 
-/// Equal content, ignoring the trailing UTF-16 NUL the calculator appends to text objects.
-fn same_content(a: &PrimeFile, b: &PrimeFile) -> bool {
-    let trim = |f: &PrimeFile| -> Vec<u8> {
-        let mut d = f.data.clone();
-        if f.kind.is_text() {
-            while d.len() >= 2 && d[d.len() - 2..] == [0, 0] {
-                d.truncate(d.len() - 2);
-            }
-        }
-        d
-    };
-    trim(a) == trim(b)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +253,15 @@ mod tests {
                 r
             })
             .collect()
+    }
+
+    #[test]
+    fn device_lock_is_exclusive() {
+        let path = format!("/dev/test-primelink-{}", std::process::id());
+        let first = lock_device(&path).unwrap();
+        assert!(matches!(lock_device(&path), Err(Error::InUse)));
+        drop(first);
+        lock_device(&path).unwrap();
     }
 
     #[test]
@@ -275,7 +292,9 @@ mod tests {
         }
         let mut calc = Calculator::with_transport(Box::new(Shared(mock.clone())));
         let got = calc.backup(|_| {}).unwrap();
-        assert_eq!(got, files);
+        // Text arrives NUL-terminated (see protocol::encode_send_file).
+        let summary = |v: &[PrimeFile]| v.iter().map(|f| (f.name.clone(), f.kind, f.text())).collect::<Vec<_>>();
+        assert_eq!(summary(&got), summary(&files));
         assert_eq!(mock.lock().unwrap().written, vec![vec![0u8, 0xF9]]);
     }
 }
