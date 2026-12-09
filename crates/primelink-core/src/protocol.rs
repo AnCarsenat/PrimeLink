@@ -74,7 +74,36 @@ fn encode_file_msg(cmd: u8, kind: FileType, name: &str, data: &[u8]) -> Result<V
     Ok(msg)
 }
 
+/// Signature at the start of the calculator's own object format (and of Connectivity Kit
+/// exports: `.hpapp`, `.hpappprgm`, newer `.hpprgm`).
+pub const OBJECT_MAGIC: [u8; 4] = [0x7c, 0x61, 0x8a, 0xb2];
+
+/// Build an app object the way the calculator sends them (seen on a Prime G2): sections, each a
+/// u32 big-endian length then the bytes: the app (`.hpapp` content), its note, its program.
+/// Built-in apps carry `00 00` for an empty note or program. Extra app files (Python scripts,
+/// icon) are not included: their encoding is unknown yet.
+pub fn app_object(app: &[u8], note: Option<&[u8]>, program: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(app.len() + 16);
+    for part in [app, note.unwrap_or(&[0, 0]), program.unwrap_or(&[0, 0])] {
+        out.extend((part.len() as u32).to_be_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// Is this app data already in the calculator's sectioned form (vs. a bare `.hpapp` export)?
+pub fn is_app_object(data: &[u8]) -> bool {
+    data.len() >= 8 && data[4..8] == OBJECT_MAGIC && {
+        let n = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        n + 4 <= data.len()
+    }
+}
+
 pub fn encode_send_file(f: &PrimeFile) -> Result<Vec<u8>> {
+    // A bare Connectivity Kit `.hpapp` is ignored by the calculator: wrap it.
+    if f.kind == FileType::App && !is_app_object(&f.data) && f.data.starts_with(&OBJECT_MAGIC) {
+        return encode_file_msg(CMD_FILE, f.kind, &f.name, &app_object(&f.data, None, None));
+    }
     // Compiled programs share the Program type but are not text: send their bytes untouched.
     if !f.kind.is_text() || crate::naming::decode_text(&f.data).is_none() {
         return encode_file_msg(CMD_FILE, f.kind, &f.name, &f.data);
@@ -285,6 +314,24 @@ mod tests {
         let back = decode_file(m).unwrap().unwrap();
         assert_eq!((back.name.as_str(), back.kind, back.text()), (f.name.as_str(), f.kind, f.text()));
         assert!(back.crc_ok);
+    }
+
+    #[test]
+    fn app_objects() {
+        // Shape of the G2's own `&Python` app: [180][body][2][61 00][2][00 00].
+        let body: Vec<u8> = OBJECT_MAGIC.iter().copied().chain(std::iter::repeat_n(0xAB, 176)).collect();
+        let obj = app_object(&body, Some(&[0x61, 0x00]), None);
+        assert_eq!(&obj[..4], &[0, 0, 0, 180]);
+        assert_eq!(&obj[obj.len() - 12..], &[0, 0, 0, 2, 0x61, 0, 0, 0, 0, 2, 0, 0]);
+        assert_eq!(obj.len(), body.len() + 16);
+        assert!(is_app_object(&obj));
+        assert!(!is_app_object(&body));
+        // A bare export is wrapped when sent; an app object is sent as-is.
+        let bare = PrimeFile::new("A", FileType::App, body.clone());
+        let m = encode_send_file(&bare).unwrap();
+        assert_eq!(&m[12..16], &[0, 0, 0, 180]);
+        let wrapped = PrimeFile::new("A", FileType::App, obj.clone());
+        assert_eq!(&encode_send_file(&wrapped).unwrap()[12..], &obj[..]);
     }
 
     #[test]

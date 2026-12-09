@@ -148,7 +148,10 @@ impl Community {
                 Msg::Fetched(id, res) => {
                     if let Some(d) = self.detail.as_mut().filter(|d| d.item.id() == id) {
                         // Pre-select what can be reviewed; never pre-select the rest.
-                        d.chosen = res.as_ref().map(|c| c.iter().map(|c| c.reviewable).collect()).unwrap_or_default();
+                        d.chosen = res
+                            .as_ref()
+                            .map(|c| c.iter().map(|c| c.reviewable && c.blocked.is_none()).collect())
+                            .unwrap_or_default();
                         d.preview = res.as_ref().ok().and_then(|c| c.iter().position(|c| c.preview.is_some()));
                         d.candidates = Some(res);
                     }
@@ -324,8 +327,10 @@ impl Community {
                     ui.label(RichText::new("Contents").strong());
                     for (i, cand) in c.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut d.chosen[i], "");
-                            let badge = if cand.reviewable {
+                            ui.add_enabled(cand.blocked.is_none(), egui::Checkbox::without_text(&mut d.chosen[i]));
+                            let badge = if cand.blocked.is_some() {
+                                RichText::new("can't be sent").color(ui.visuals().error_fg_color)
+                            } else if cand.reviewable {
                                 RichText::new("source").color(Color32::from_rgb(46, 160, 67))
                             } else {
                                 RichText::new("not reviewable").color(ui.visuals().warn_fg_color)
@@ -337,7 +342,11 @@ impl Community {
                             }
                             r.on_hover_text(&cand.path);
                         });
-                        if let Some(n) = &cand.note {
+                        if let Some(b) = &cand.blocked {
+                            ui.indent(("note", i), |ui| {
+                                ui.colored_label(ui.visuals().error_fg_color, b);
+                            });
+                        } else if let Some(n) = &cand.note {
                             ui.indent(("note", i), |ui| {
                                 ui.weak(n);
                             });

@@ -17,16 +17,17 @@ calculator and marks whether you can **review** it (read the source) before send
 |---|---|---|
 | `.ppl`, `.hpppl`, `.prgm`, `.pas`, or `.txt` that looks like PPL | program (UTF-16 on the calculator) | yes |
 | other `.txt` | note | yes |
-| `.hpprgm` that is plain source | program | yes |
-| `.hpprgm` with compiled data (Connectivity Kit export) | program, bytes as-is (**not yet confirmed to work**) | no |
-| `NAME.hpappdir/` (`.hpapp`, `.hpappprgm`, `.hpappnote`) | app objects (**not yet confirmed to work**; icons are not sent) | if its program is text |
+| `.hpprgm` (Connectivity Kit export) with its source inside | program, **source extracted** (confirmed on a Prime G2) | yes |
+| `.hpprgm` with compiled code only | **can't be sent yet** (the G2 discards compiled code sent this way) | — |
+| `NAME.hpappdir/` whose program has source (or no program) | one app object: app + note + program (accepted by a Prime G2) | if its program is text |
+| app with a compiled-only program, or with Python/other files | **can't be sent yet** (encoding of app files unknown) | — |
 | file without extension that isn't text | compiled program for jailbroken calculators | no |
 
 Zip files inside a download are opened too (one level). README, LICENSE and similar files are
 ignored. When an archive has a Connectivity Kit export *and* its source, only the source is
 offered.
 
-Things that can't be reviewed are never pre-selected, and the GUI asks you to confirm you
+Items that can't be sent yet are shown with the reason and can't be selected. Things that can't be reviewed are never pre-selected, and the GUI asks you to confirm you
 trust the author before sending them. Everything sent is checked on the calculator afterwards.
 
 ## Share your own

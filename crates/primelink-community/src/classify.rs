@@ -46,6 +46,8 @@ pub struct Candidate {
     pub preview: Option<String>,
     /// Caveat to show next to it.
     pub note: Option<String>,
+    /// Why this can't be sent (yet). Blocked candidates have no files and must not be offered.
+    pub blocked: Option<String>,
 }
 
 /// Decode text in UTF-16LE (BOM or mostly-ASCII pattern) or UTF-8. `None` if it isn't text.
@@ -131,28 +133,34 @@ pub fn classify(files: &[ArchiveFile]) -> Vec<Candidate> {
                     reviewable: true,
                     preview: Some(text),
                     note: None,
+                    blocked: None,
                 });
             }
             "hpprgm" => {
-                // Some exports are plain UTF-16 source; others carry compiled data first.
-                let plain = decode_text(&f.data).filter(|t| looks_like_ppl(t));
-                let (files, reviewable, note, preview) = match plain {
-                    Some(t) => (vec![PrimeFile::from_text(calc_name(stem(name)), FileType::Program, &normalise_newlines(&t))], true, None, Some(t)),
-                    None => (
-                        vec![PrimeFile::new(calc_name(stem(name)), FileType::Program, f.data.clone())],
-                        false,
-                        Some("Connectivity Kit format, sent as-is. Not yet confirmed to work; prefer a source file if the archive has one.".to_string()),
-                        embedded_source(&f.data),
-                    ),
+                // Plain UTF-16 source, or a Connectivity Kit export with the source inside.
+                let plain = decode_text(&f.data).filter(|t| looks_like_ppl(t)).map(|t| normalise_newlines(&t));
+                let (text, note) = match plain {
+                    Some(t) => (Some(t), None),
+                    None => match embedded_source(&f.data) {
+                        Some(t) => (Some(t), Some("Source extracted from a Connectivity Kit file; the calculator compiles it.".to_string())),
+                        None => (None, None),
+                    },
                 };
+                let blocked = text.is_none().then(|| {
+                    "Compiled-only Connectivity Kit program (no source inside): a Prime G2 discards compiled \
+                     code sent this way, so it can't be sent yet."
+                        .to_string()
+                });
+                let files = text.as_deref().map(|t| vec![PrimeFile::from_text(calc_name(stem(name)), FileType::Program, t)]).unwrap_or_default();
                 out.push(Candidate {
-                    kind: if reviewable { CandidateKind::Program } else { CandidateKind::KitProgram },
+                    kind: if text.is_some() { CandidateKind::Program } else { CandidateKind::KitProgram },
                     name: calc_name(stem(name)),
                     path: f.path.clone(),
                     files,
-                    reviewable,
-                    preview,
+                    reviewable: text.is_some(),
+                    preview: text,
                     note,
+                    blocked,
                 });
             }
             "hpnote" => out.push(Candidate {
@@ -163,6 +171,7 @@ pub fn classify(files: &[ArchiveFile]) -> Vec<Candidate> {
                 reviewable: decode_text(&f.data).is_some(),
                 preview: decode_text(&f.data),
                 note: None,
+                blocked: None,
             }),
             "" if decode_text(&f.data).is_none() && !f.data.is_empty() => out.push(Candidate {
                 kind: CandidateKind::Compiled,
@@ -172,6 +181,7 @@ pub fn classify(files: &[ArchiveFile]) -> Vec<Candidate> {
                 reviewable: false,
                 preview: None,
                 note: Some("Compiled code for jailbroken calculators. It can't be checked by reading it: only send it if you trust the author.".into()),
+                blocked: None,
             }),
             _ => {}
         }
@@ -202,65 +212,84 @@ pub fn classify(files: &[ArchiveFile]) -> Vec<Candidate> {
     for (dir, members) in apps {
         let dir_name = dir.rsplit('/').next().unwrap_or(&dir);
         let app = calc_name(stem(dir_name));
-        let mut files = Vec::new();
-        let mut preview = None;
-        for m in &members {
-            let kind = match m.ext().as_str() {
-                "hpapp" => FileType::App,
-                "hpappprgm" => FileType::AppProgram,
-                "hpappnote" => FileType::AppNote,
-                _ => continue,
-            };
-            if kind == FileType::AppProgram {
-                preview = decode_text(&m.data).or_else(|| embedded_source(&m.data));
-            }
-            files.push(PrimeFile::new(app.clone(), kind, m.data.clone()));
+        let find = |ext: &str| members.iter().find(|m| m.ext() == ext).map(|m| m.data.as_slice());
+        let Some(app_data) = find("hpapp") else { continue };
+        // Observed on a Prime G2: the note and program sections are UTF-16 text the calculator
+        // compiles itself; a compiled program section is discarded. Extra files (Python, icon)
+        // need an encoding that is not known yet.
+        let text_of = |d: &[u8]| decode_text(d).map(|t| utf16z(&normalise_newlines(&t)));
+        let program_raw = find("hpappprgm");
+        let program_text = program_raw
+            .and_then(|p| text_of(p).or_else(|| embedded_source(p).map(|t| utf16z(&t))));
+        let note_text = find("hpappnote").and_then(text_of);
+        let extra: Vec<&str> = members
+            .iter()
+            .filter(|m| !matches!(m.ext().as_str(), "hpapp" | "hpappnote" | "hpappprgm"))
+            .map(|m| m.name())
+            .collect();
+        let code_files: Vec<&str> = extra.iter().copied().filter(|n| !n.to_ascii_lowercase().ends_with(".png")).collect();
+        let preview = program_raw.and_then(|p| decode_text(p).or_else(|| embedded_source(p)));
+        let blocked = if program_raw.is_some() && program_text.is_none() {
+            Some("Its program is compiled with no source inside (Connectivity Kit format): a Prime G2 discards it, so the app would arrive empty. Can't be sent yet.".to_string())
+        } else if !code_files.is_empty() {
+            Some(format!("It needs files whose encoding isn't known yet ({}). Can't be sent yet.", code_files.join(", ")))
+        } else {
+            None
+        };
+        let files = if blocked.is_some() {
+            vec![]
+        } else {
+            vec![PrimeFile::new(
+                app.clone(),
+                FileType::App,
+                primelink_core::protocol::app_object(app_data, note_text.as_deref(), program_text.as_deref()),
+            )]
+        };
+        let mut note = "App, sent as one object (app, note, program). Confirmed accepted by a Prime G2.".to_string();
+        if !extra.is_empty() && blocked.is_none() {
+            note.push_str(&format!(" Not sent: {}.", extra.join(", ")));
         }
-        if files.is_empty() {
-            continue;
-        }
-        // Send the app itself before its program and note.
-        files.sort_by_key(|f| f.kind != FileType::App);
-        let skipped = members.len() - files.len();
         out.push(Candidate {
             kind: CandidateKind::App,
-            name: app,
+            name: app.clone(),
             path: dir.clone(),
             files,
             reviewable: preview.is_some(),
             preview,
-            note: Some(format!(
-                "App folder, sent object by object. Not yet confirmed to work.{}",
-                if skipped > 0 { format!(" {skipped} other file(s) (icon, images) are not sent.") } else { String::new() }
-            )),
+            note: Some(note),
+            blocked,
         });
     }
     out
 }
 
-/// Best effort: the longest run of UTF-16 text inside a binary export, for previewing only.
+/// UTF-16LE with a terminating NUL, as the calculator stores text.
+fn utf16z(s: &str) -> Vec<u8> {
+    s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+}
+
+/// The program source stored inside a Connectivity Kit export (`.hpprgm`, `.hpappprgm`).
+///
+/// Layout seen in real exports: `u32 LE byte length`, a 4-byte tag, then that many bytes of
+/// UTF-16LE source, ending with a NUL and padding. Verified against an archive that ships both
+/// the export and its `.txt`: identical text (LF line endings). Returns the longest such block
+/// that looks like PPL. Exports of Python-based apps contain no source.
 pub fn embedded_source(data: &[u8]) -> Option<String> {
-    let mut best = (0usize, 0usize);
-    for align in 0..2 {
-        let mut start = align;
-        let mut i = align;
-        while i + 1 < data.len() {
-            let u = u16::from_le_bytes([data[i], data[i + 1]]);
-            let text = matches!(u, 9 | 10 | 13) || (0x20..0xD800).contains(&u) && u != 0x7F;
-            if !text {
-                if i - start > best.1 - best.0 {
-                    best = (start, i);
-                }
-                start = i + 2;
-            }
-            i += 2;
+    let mut best: Option<String> = None;
+    for p in 8..data.len() {
+        let len = u32::from_le_bytes([data[p - 8], data[p - 7], data[p - 6], data[p - 5]]) as usize;
+        if len < 20 || !len.is_multiple_of(2) || len > data.len() - p {
+            continue;
         }
-        if i - start > best.1 - best.0 {
-            best = (start, i);
+        let units: Vec<u16> = data[p..p + len].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        let Ok(text) = String::from_utf16(&units[..end]) else { continue };
+        let clean = !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+        if clean && text.chars().count() >= 10 && looks_like_ppl(&text) && best.as_ref().is_none_or(|b| text.len() > b.len()) {
+            best = Some(normalise_newlines(&text));
         }
     }
-    let s = decode_text(&data[best.0..best.1])?;
-    (s.chars().count() >= 40 && looks_like_ppl(&s)).then(|| normalise_newlines(&s))
+    best
 }
 
 #[cfg(test)]
@@ -306,9 +335,11 @@ mod tests {
         );
         // CRLF normalised, stored as UTF-16 on the calculator.
         assert_eq!(c[0].files[0].text().unwrap(), "LOCAL X;\nEXPORT BEJ()\nBEGIN\nEND;");
-        // App: the app object goes first; the icon is not sent.
-        assert_eq!(c[5].files.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![FileType::App, FileType::AppProgram]);
-        assert!(c[5].note.as_ref().unwrap().contains("1 other file"));
+        // App: one object [app][note][program]; the icon is not sent.
+        assert_eq!(c[5].files.len(), 1);
+        assert_eq!(c[5].files[0].kind, FileType::App);
+        assert_eq!(&c[5].files[0].data[..4], &[0, 0, 0, 3]);
+        assert!(c[5].note.as_ref().unwrap().contains("icon.png"));
     }
 
     #[test]
@@ -321,6 +352,53 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!((c[0].kind, c[0].name.as_str(), c[0].reviewable), (CandidateKind::Program, "Bejeweled", true));
         assert_eq!(c[0].files[0].name, "Bejeweled");
+    }
+
+    #[test]
+    fn apps_that_cannot_be_sent_are_blocked() {
+        let compiled = [0x7c, 0x61, 0x8a, 0xb2, 0xfe, 0xff, 0xff, 0xff, 0x40, 0x00, 0x4d, 0x00];
+        let files = vec![
+            // Like hpcalc.org's 2048: compiled program + Python file.
+            file("2048.hpappdir/2048.hpapp", &[0x7c, 0x61, 0x8a, 0xb2, 1, 2]),
+            file("2048.hpappdir/2048.hpappnote", &[0x85, 0xff]),
+            file("2048.hpappdir/2048.hpappprgm", &compiled),
+            file("2048.hpappdir/main.py", b"from hpprime import *\n"),
+            // Text program, Python file: still blocked by the .py.
+            file("Py.hpappdir/Py.hpapp", &[0x7c, 0x61, 0x8a, 0xb2]),
+            file("Py.hpappdir/main.py", b"print(1)\n"),
+            // Text program + icon: sendable.
+            file("Ok.hpappdir/Ok.hpapp", &[0x7c, 0x61, 0x8a, 0xb2]),
+            file("Ok.hpappdir/Ok.hpappprgm", &utf16("EXPORT Ok()\nBEGIN\nEND;")),
+            file("Ok.hpappdir/icon.png", &[0x89, b'P']),
+        ];
+        let c = classify(&files);
+        let by = |n: &str| c.iter().find(|c| c.name == n).unwrap();
+        assert!(by("2048").blocked.as_ref().unwrap().contains("compiled"));
+        assert!(by("2048").files.is_empty());
+        assert!(by("Py").blocked.as_ref().unwrap().contains("main.py"));
+        let ok = by("Ok");
+        assert!(ok.blocked.is_none());
+        let obj = &ok.files[0].data;
+        // [4][app][2][00 00 empty note][len][program UTF-16 + NUL]
+        assert_eq!(&obj[..4], &[0, 0, 0, 4]);
+        assert_eq!(&obj[8..14], &[0, 0, 0, 2, 0, 0]);
+        assert!(obj.ends_with(&[b';', 0, 0, 0]));
+    }
+
+    #[test]
+    fn source_inside_kit_export_is_extracted() {
+        // [magic + compiled junk][u32 LE len][tag][UTF-16 source][NUL][padding]
+        let src = "EXPORT GAME()\nBEGIN\n  RETURN 1;\nEND;\n";
+        let mut body: Vec<u8> = src.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        body.extend([0, 0, 0x9c, 0x03, 0, 0]);
+        let mut f = vec![0x7c, 0x61, 0x8a, 0xb2, 0xfe, 0xff, 0xff, 0xff, 1, 2, 3, 4];
+        f.extend((body.len() as u32).to_le_bytes());
+        f.extend([0x9b, 0x00, 0xc0, 0x00]);
+        f.extend(&body);
+        assert_eq!(embedded_source(&f).as_deref(), Some(src));
+        let c = classify(&[file("GAME.hpprgm", &f)]);
+        assert_eq!((c[0].kind, c[0].reviewable, c[0].blocked.is_none()), (CandidateKind::Program, true, true));
+        assert_eq!(c[0].files[0].text().unwrap(), src);
     }
 
     #[test]

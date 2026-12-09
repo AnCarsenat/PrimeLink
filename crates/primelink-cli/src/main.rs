@@ -1,3 +1,5 @@
+mod logging;
+
 use anyhow::{bail, Context, Result};
 use chrono::{Datelike, Timelike};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -10,7 +12,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "primelink", version, about = "HP Prime connectivity tool (Linux, Windows, macOS)")]
 struct Cli {
-    /// Dump every USB report in hex (same as RUST_LOG=primelink_core=trace)
+    /// Show the log in the terminal, including every USB report in hex (also saved to the log file)
     #[arg(short, long, global = true)]
     verbose: bool,
     /// Reply timeout in seconds
@@ -160,8 +162,7 @@ impl From<Shot> for ScreenshotFormat {
 
 fn main() {
     let cli = Cli::parse();
-    let level = if cli.verbose { "primelink_core=trace" } else { "warn" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+    logging::init(cli.verbose);
     if let Err(e) = run(cli) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -396,7 +397,9 @@ fn community(cmd: CommunityCmd, timeout: u64, fake: bool) -> Result<()> {
                     if c.reviewable { "" } else { "[not reviewable] " },
                     c.path
                 );
-                if let Some(n) = &c.note {
+                if let Some(b) = &c.blocked {
+                    println!("    CAN'T BE SENT: {b}");
+                } else if let Some(n) = &c.note {
                     println!("    {n}");
                 }
             }
@@ -405,7 +408,7 @@ fn community(cmd: CommunityCmd, timeout: u64, fake: bool) -> Result<()> {
             let item = pc::resolve(&id).with_context(|| format!("unknown id '{id}'"))?;
             let candidates = pc::fetch(&item)?;
             if let Some(dir) = &output {
-                for c in &candidates {
+                for c in candidates.iter().filter(|c| c.blocked.is_none()) {
                     for f in &c.files {
                         let p = primelink_core::naming::save_tree(f, dir)?;
                         println!("saved {}", p.display());
@@ -413,7 +416,11 @@ fn community(cmd: CommunityCmd, timeout: u64, fake: bool) -> Result<()> {
                 }
             }
             if send {
-                let chosen: Vec<_> = candidates.iter().filter(|c| c.reviewable || include_unreviewed).collect();
+                for c in candidates.iter().filter(|c| c.blocked.is_some()) {
+                    eprintln!("skipping {} ({}): {}", c.name, c.kind.label(), c.blocked.as_deref().unwrap_or_default());
+                }
+                let chosen: Vec<_> =
+                    candidates.iter().filter(|c| c.blocked.is_none() && (c.reviewable || include_unreviewed)).collect();
                 let skipped = candidates.len() - chosen.len();
                 if chosen.is_empty() {
                     bail!("nothing reviewable to send (use --include-unreviewed to send compiled programs, kit files or apps)");

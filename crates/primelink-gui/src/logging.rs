@@ -1,5 +1,5 @@
-//! Logging for the GUI: every message goes to a log file and to an in-memory buffer shown in
-//! the Log window. USB traffic (every report, in hex) is recorded only when switched on.
+//! Logging for the GUI: every message goes to the terminal (stderr), a log file and an in-memory
+//! buffer shown in the Log window. USB traffic (every report, in hex) is recorded only when switched on.
 //!
 //! Log file: `<local data dir>/primelink/primelink.log` (Linux: `~/.local/share/primelink/`),
 //! rotated to `primelink.log.old` above 5 MB.
@@ -43,7 +43,8 @@ pub fn init() {
         file: Mutex::new(file),
         path,
         usb: AtomicBool::new(std::env::var_os("PRIMELINK_USB_LOG").is_some()),
-        stderr: std::env::var_os("RUST_LOG").is_some(),
+        // Terminal too, unless PRIMELINK_QUIET is set.
+        stderr: std::env::var_os("PRIMELINK_QUIET").is_none(),
     });
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Trace);

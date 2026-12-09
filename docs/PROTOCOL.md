@@ -27,6 +27,19 @@ Tested on a Prime G2 (USB `03f0:2441`, product string "Prime G2", firmware `V2.0
   leftover memory after the source, different on every read (the original Prime appended the
   NUL itself). PrimeLink always terminates programs and notes it sends.
 - Its device node gets no automatic user access on Linux: install the udev rule.
+- **App objects** (type `02`) are sections, each `u32 BE length` + bytes: the app (same as a
+  Connectivity Kit `.hpapp` file, starting `7c 61 8a b2`), its note (UTF-16, NUL-terminated),
+  its program (UTF-16 source, NUL-terminated). The calculator rewrites the app's state and
+  compiles the program itself; a compiled program section is discarded (stored as an empty
+  10-byte header). Separate app-note (`07`) / app-program (`08`) objects are ignored.
+- How app files (Python `main.py`, icons) are sent is unknown: capture from the kit needed.
+
+## Connectivity Kit exports
+
+`.hpprgm` / `.hpappprgm` start with `7c 61 8a b2`, then compiled data. When the program has
+PPL source, it is stored inside as `u32 LE byte length`, a 4-byte tag, UTF-16LE text, NUL,
+padding: identical to the author's source with LF line endings (checked against an archive
+shipping both). PrimeLink sends that source; the calculator compiles it (confirmed on a G2).
 
 ## Framing
 

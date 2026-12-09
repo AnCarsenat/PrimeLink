@@ -14,7 +14,7 @@ primelink-core.workspace = true
 primelink-community = { path = "../primelink-community" }
 clap = { version = "4", features = ["derive"] }
 anyhow.workspace = true
-env_logger.workspace = true
+dirs = "7"
 log.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

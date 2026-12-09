@@ -162,6 +162,11 @@ impl PrimeFile {
             }
             d
         }
+        // The calculator rewrites an app's state (and re-encodes its note and program) when it
+        // stores it, so an app can only be confirmed present, not byte-identical.
+        if self.kind == FileType::App && other.kind == FileType::App {
+            return true;
+        }
         let text = |f: &PrimeFile| f.kind.is_text() && crate::naming::decode_text(&f.data).is_some();
         if text(self) && text(other) {
             trimmed(&self.data) == trimmed(&other.data)
