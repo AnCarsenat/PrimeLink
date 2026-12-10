@@ -44,6 +44,28 @@ sudo udevadm control --reload && sudo udevadm trigger   # then replug
 
 Windows / macOS: no driver needed (HID).
 
+### Linux AppImage
+
+```bash
+packaging/build-appimage.sh            # -> dist/PrimeLink-<version>-x86_64.AppImage
+```
+
+The script downloads pinned, checksum-verified `appimagetool` and AppImage runtime releases into
+`.appimage-tools/` (nothing is installed system-wide). Tagged releases also attach the AppImage.
+
+```bash
+mkdir -p ~/.local/opt/primelink && cp dist/PrimeLink-*-x86_64.AppImage ~/.local/opt/primelink/
+~/.local/opt/primelink/PrimeLink-*-x86_64.AppImage --integrate   # menu entry + icon + ~/.local/bin/primelink
+primelink --help                                          # the CLI, through that symlink
+~/.local/opt/primelink/PrimeLink-*-x86_64.AppImage --cli info     # or directly
+~/.local/opt/primelink/PrimeLink-*-x86_64.AppImage --uninstall-integration
+```
+
+Starting the GUI from the AppImage also adds (or, after moving the file, updates) the menu entry
+in `~/.local/share/applications/primelink.desktop`; set `PRIMELINK_NO_INTEGRATION=1` to skip
+that. The udev rule above is still needed for USB access without root (it is also inside the
+image under `usr/share/doc/primelink/`).
+
 ## CLI
 
 ```bash
@@ -72,7 +94,7 @@ crates/primelink-gui    `primelink-gui` binary (egui); PRIMELINK_FAKE=1 for a si
 crates/primelink-fs     FUSE filesystem (Linux)
 crates/primelink-community  hpcalc.org / GitHub browsing, downloads, sharing
 docs/                   protocol notes, firmware research, plans
-packaging/              udev rule
+packaging/              udev rule, AppImage build (build-appimage.sh, appimage/)
 ```
 
 ## Documentation

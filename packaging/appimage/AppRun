@@ -1,0 +1,102 @@
+#!/bin/sh
+# PrimeLink AppImage entry point.
+#
+#   PrimeLink-x86_64.AppImage [args]            start the GUI (adds itself to the app menu)
+#   PrimeLink-x86_64.AppImage --cli <args>      run the command-line tool
+#   primelink <args>                            same, through a symlink named `primelink`
+#   PrimeLink-x86_64.AppImage --integrate       add menu entry + icon + ~/.local/bin/primelink, exit
+#   PrimeLink-x86_64.AppImage --uninstall-integration   remove them again, exit
+#
+# Menu integration writes $XDG_DATA_HOME/applications/primelink.desktop (Exec = this AppImage's
+# current path) and the icon into $XDG_DATA_HOME/icons/hicolor/256x256/apps/. It is redone only
+# when something changed (e.g. the AppImage was moved). PRIMELINK_NO_INTEGRATION=1 disables the
+# automatic integration on GUI start.
+set -u
+
+HERE=$(dirname "$(readlink -f "$0")")
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+APPS="$DATA/applications"
+HICOLOR="$DATA/icons/hicolor"
+DESKTOP="$APPS/primelink.desktop"
+ICON="$HICOLOR/256x256/apps/primelink.png"
+BINDIR="$HOME/.local/bin"
+MARKER="X-PrimeLink-AppImage=true"
+
+log() { echo "PrimeLink: $*" >&2; }
+
+# Menu entry pointing at the AppImage ($APPIMAGE, set by the AppImage runtime).
+desktop_entry() {
+    case "$APPIMAGE" in
+        *[\"\`\$\\]* | *'
+'*) log "AppImage path contains characters a .desktop file can't hold: $APPIMAGE"; return 1 ;;
+    esac
+    exec_path=$(printf '%s' "$APPIMAGE" | sed -e 's/%/%%/g' -e 's/[|&]/\\&/g')
+    sed -e "s|^Exec=.*|Exec=\"$exec_path\"|" -e "/^Exec=/a TryExec=$APPIMAGE" \
+        -e "\$a $MARKER" "$HERE/primelink.desktop"
+}
+
+refresh_caches() {
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t -q "$HICOLOR" >/dev/null 2>&1
+    return 0
+}
+
+# Idempotent: does nothing when the entry and icon are already up to date.
+integrate_menu() {
+    want=$(desktop_entry) || return 1
+    if [ -f "$DESKTOP" ] && [ "$(cat "$DESKTOP")" = "$want" ] && cmp -s "$HERE/primelink.png" "$ICON"; then
+        return 0
+    fi
+    mkdir -p "$APPS" "$(dirname "$ICON")" || return 1
+    printf '%s\n' "$want" > "$DESKTOP.tmp" && mv -f "$DESKTOP.tmp" "$DESKTOP" || return 1
+    cp -f "$HERE/primelink.png" "$ICON" || return 1
+    refresh_caches
+    log "added to the application menu: $DESKTOP -> $APPIMAGE"
+}
+
+# ~/.local/bin/primelink -> this AppImage (the name selects the CLI). Never replaces a real file.
+link_cli() {
+    link="$BINDIR/primelink"
+    if [ -e "$link" ] && [ ! -L "$link" ]; then
+        log "$link exists and is not a symlink, left alone"
+        return 0
+    fi
+    [ "$(readlink "$link" 2>/dev/null)" = "$APPIMAGE" ] && return 0
+    mkdir -p "$BINDIR" && ln -sfn "$APPIMAGE" "$link" && log "linked $link -> $APPIMAGE"
+    case ":$PATH:" in *":$BINDIR:"*) ;; *) log "note: $BINDIR is not in your PATH" ;; esac
+}
+
+uninstall() {
+    if [ -f "$DESKTOP" ] && grep -qx "$MARKER" "$DESKTOP"; then
+        rm -f "$DESKTOP" && log "removed $DESKTOP"
+    fi
+    [ -f "$ICON" ] && rm -f "$ICON" && log "removed $ICON"
+    link="$BINDIR/primelink"
+    if [ -L "$link" ]; then
+        case "$(readlink "$link")" in *.AppImage | *.appimage) rm -f "$link" && log "removed $link" ;; esac
+    fi
+    refresh_caches
+}
+
+need_appimage() {
+    [ -n "${APPIMAGE:-}" ] && return 0
+    log "not running from an AppImage (\$APPIMAGE unset), nothing to integrate"
+    exit 1
+}
+
+case "$(basename "${ARGV0:-$0}")" in
+    primelink | primelink-cli) exec "$HERE/usr/bin/primelink" "$@" ;;
+esac
+
+case "${1:-}" in
+    --cli) shift; exec "$HERE/usr/bin/primelink" "$@" ;;
+    --integrate) need_appimage; integrate_menu && link_cli; exit ;;
+    --uninstall-integration) uninstall; exit 0 ;;
+esac
+
+if [ -n "${APPIMAGE:-}" ] && [ -z "${PRIMELINK_NO_INTEGRATION:-}" ]; then
+    integrate_menu || log "menu integration failed (continuing)"
+    # The AppImage was moved: repoint a CLI symlink made by --integrate that now dangles.
+    [ -L "$BINDIR/primelink" ] && [ ! -e "$BINDIR/primelink" ] && link_cli
+fi
+exec "$HERE/usr/bin/primelink-gui" "$@"

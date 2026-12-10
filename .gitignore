@@ -1,2 +1,5 @@
 /target
 /captures/live/
+/dist/
+/.appimage-tools/
+/ppl/PLEDIT.hpapp

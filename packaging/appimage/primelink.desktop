@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PrimeLink
+GenericName=Calculator Connectivity
+Comment=HP Prime connectivity
+Exec=primelink-gui
+Icon=primelink
+Terminal=false
+Categories=Utility;Education;
+Keywords=HP;Prime;calculator;USB;backup;screenshot;
+StartupWMClass=primelink
