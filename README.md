@@ -110,6 +110,12 @@ packaging/              udev rule, AppImage build (build-appimage.sh, appimage/)
 | [docs/FUSE_DOLPHIN.md](docs/FUSE_DOLPHIN.md) | Virtual filesystem design |
 | [docs/SETUP.md](docs/SETUP.md) | Dev environment, capture setup |
 
+## On-calculator editor
+
+[PLEDIT](https://github.com/AnCarsenat/PLEDIT) is a PPL code editor that runs on the calculator
+(syntax highlighting, completion, instruction Toolbox, touch scrolling). Get it from PrimeLink's
+community browser (search "pledit").
+
 ## Credits / prior art
 
 - [libhpcalcs / hplp](https://github.com/debrouxl/hplp) by Lionel Debroux: C library that
