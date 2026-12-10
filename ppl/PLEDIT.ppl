@@ -1,0 +1,1389 @@
+#pragma mode( separator(.,;) integer(h32) )
+// PLEDIT - a code editor for the HP Prime, made for the calculator's keys.
+// Syntax highlighting, line numbers, completion, instruction catalog (Toolbox),
+// block templates (Template). Press Help in the editor for all keys.
+// Part of PrimeLink (https://github.com/AnCarsenat/PrimeLink), GPL-3.0.
+
+// ---------------- layout and colours ----------------
+LOCAL FONT:=1, ROWH:=12, TOPY:=13, NROWS:=17;
+LOCAL C_BG:=#FFFFFFh, C_TXT:=#202020h, C_KW:=#0030C0h, C_FN:=#007878h;
+LOCAL C_STR:=#B00000h, C_NUM:=#9000A0h, C_COM:=#808080h, C_OP:=#804000h;
+LOCAL C_GUT:=#ECECECh, C_LN:=#909090h, C_CUR:=#FF7000h, C_LINE:=#FFF6C8h;
+LOCAL C_BAR:=#283050h, C_BART:=#FFFFFFh;
+
+// ---------------- language ----------------
+LOCAL KW:={"BEGIN","END","IF","THEN","ELSE","CASE","DEFAULT","FOR","FROM","TO","DOWNTO","STEP","DO","WHILE","REPEAT","UNTIL","RETURN","LOCAL","EXPORT","BREAK","CONTINUE","IFERR","KILL","AND","OR","NOT","XOR","MOD"};
+// Instruction catalog (Toolbox): {category, {"NAME(arguments)|what it does", ...}}
+LOCAL CAT:={
+ {"Program",{"IF|IF test THEN ... END","THEN|after the IF test","ELSE|other branch of IF","END|closes a block","CASE|several IF tests, first true one runs","DEFAULT|CASE branch when no test is true","FOR|FOR k FROM a TO b DO ... END","FROM|start value of FOR","TO|end value of FOR","DOWNTO|FOR counting down","STEP|FOR increment","DO|starts the FOR / WHILE body","WHILE|WHILE test DO ... END","REPEAT|REPEAT ... UNTIL test","UNTIL|ends REPEAT when true","BEGIN|starts a function body","RETURN|leave the function with a value","LOCAL|declare variables","EXPORT|make a function visible outside","BREAK|leave the loop","CONTINUE|next loop turn","IFERR|IFERR ... THEN on error ... END","KILL|stop the program","AND|both true","OR|either true","NOT|negation","XOR|exactly one true","MOD|remainder: a MOD b"}},
+ {"I/O",{"PRINT(value)|write to the terminal","MSGBOX(text)|message box with OK","INPUT(var,title,label,help)|form to enter values","CHOOSE(var,title,items)|pick one item from a list","WAIT(seconds)|pause; WAIT(-1) waits for a key or touch","GETKEY()|last key pressed, -1 if none","ISKEYDOWN(key)|is this key held down","MOUSE()|touch positions","DRAWMENU(s1,s2,...)|soft menu at the bottom","FREEZE|keep the screen until a key"}},
+ {"Draw",{"RECT_P(G,x1,y1,x2,y2,color)|filled rectangle","LINE_P(G,x1,y1,x2,y2,color)|line","TEXTOUT_P(text,G,x,y,font,color)|text; returns the end x","PIXON_P(G,x,y,color)|one pixel","PIXOFF_P(G,x,y)|clear one pixel","FILLPOLY_P(G,points,color)|filled polygon","ARC_P(G,x,y,r,a1,a2,color)|circle or arc","BLIT_P(Gdst,Gsrc)|copy an image","DIMGROB_P(G,w,h)|set image size","GROBW_P(G)|image width","GROBH_P(G)|image height","RGB(r,g,b)|colour from red, green, blue"}},
+ {"Text",{"DIM(string)|length","MID(string,start,length)|part of a string","LEFT(string,n)|first n characters","RIGHT(string,n)|last n characters","INSTRING(string,part)|position of part, 0 if absent","REPLACE(string,old,new)|replace text","STRING(value)|value as text","EXPR(string)|evaluate text","CHAR(code)|character from its code","ASC(string)|character codes","UPPER(string)|capital letters","LOWER(string)|small letters"}},
+ {"List",{"SIZE(list)|number of elements","MAKELIST(expr,var,from,to,step)|build a list","CONCAT(list1,list2)|join lists","SORT(list)|sorted copy","REVERSE(list)|reversed copy","POS(list,item)|position, 0 if absent","SUB(list,from,to)|part of a list"}},
+ {"Math",{"ABS(x)|absolute value","IP(x)|integer part","FP(x)|fractional part","ROUND(x,digits)|round","FLOOR(x)|round down","CEILING(x)|round up","MAX(a,b)|larger","MIN(a,b)|smaller","RANDINT(a,b)|random integer","RANDOM()|random number 0..1","SQ(x)|square","SIN(x)|sine","COS(x)|cosine","TAN(x)|tangent","ATAN(x)|arc tangent","EXP(x)|e to the x","LN(x)|natural log","LOG(x)|log base 10","IFTE(test,yes,no)|if-then-else value"}},
+ {"System",{"TICKS|milliseconds since start","TYPE(value)|0 real, 2 string, 6 list...","STARTAPP(name)|start an app","STARTVIEW(view)|open a view","Programs|list or source of programs","Notes|list or text of notes","AFiles|files of the current app"}}};
+LOCAL FNS:={};
+// Keys that type something: code, then text per layer (numbers, shifted, ABC, abc).
+LOCAL KC:={14,15,16,17,18,20,21,22,23,24,25,26,27,28,29,31,32,33,34,35,37,38,39,40,42,43,44,45,47,48,49,50};
+LOCAL KT:={
+ {"","","","","","^","SIN()","COS()","TAN()","LN()","LOG()","^2","−","()",",","ᴇ","7","8","9","/","4","5","6","*","1","2","3","-","0","."," ","+"},
+ {"","","","","","√","ASIN()","ACOS()","ATAN()","e^()","ALOG()","√","ABS()","''","{}","▶","[]","{}","≠","≤","<",">","≥","∡","=","==","π",":=","""","_","_","≠"},
+ {"A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","#",":","""","_"," ",";"},
+ {"a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","#",":","""","_"," ",";"}};
+
+// ---------------- editor state ----------------
+LOCAL BUF:={""}, CX:=0, CY:=1, TOPL:=1, LEFT0:=0;
+// AL: 0 numbers, 1 one capital, 2 capitals locked, 3 one small letter, 4 small letters locked
+LOCAL AL:=0, SHF:=0, CLIP:={}, UNDOS:={}, TYPING:=0;
+LOCAL MSG:="", FNAME:="", DIRTY:=0, SRCH:="";
+LOCAL SUG:={}, SUGI:=1, WORDS:={}, GW:=20, QUIT:=0;
+// finger scrolling: where the drag started, and whether the view is detached from the cursor
+LOCAL REDOS:={}, DRAGY:=-1, DRAGTOP:=1, DRAGGED:=0, FREEVIEW:=0;
+LOCAL DIGITK:={42,43,44,37,38,39,32,33,34,47};
+LOCAL TBCAT:=1, TBSEL:=1;
+// what is on screen now, to redraw only what changed
+LOCAL LTOP:=0, LCY:=1, LGW:=0, LLEFT:=0, LNUM:=0, FULLRD:=1;
+LOCAL LBAR:="", BARHI:=0, DRAGX:=0;
+
+// ---------------- forward declarations ----------------
+PV_DRW(); PV_HL(s,x,y); PV_MEAS(s); PV_KEY(k); PV_TAP(m); PV_HELPS();
+PV_ACTIONS(); PV_OPENF(); PV_NEWF(); PV_SAVEF(); PV_LOADP(pn); PV_QUITF();
+PV_SCANW(); PV_SUGG(); PV_ACCEPT(ix); PV_FIND1(dir); PV_MATCHBLK(); PV_TOGGLECOM();
+PV_TOOLBOX(); PV_ITEMNAME(it); PV_TEMPLATES(); PV_VARS(); PV_GOTO(); PV_BUSY(t);
+PV_BAR(lb,hi,clr); PV_ROW(li); PV_FINGER(mm); PV_PLACE(x,y); PV_GLIDE(vstart,ostart); PV_CTXMENU(); PV_HSEC(heads,tp); PV_HELPDRAW(h,tp,heads,secn); PV_CUTL(); PV_COPYL(); PV_PASTEL(); PV_UNDO1(); PV_REDO1(); PV_PICK(title,items); PV_ACTIONS(); PV_FILEMENU();
+
+// ---------------- small helpers ----------------
+PV_CH(s,ix)
+BEGIN
+ // character code at ix, 0 outside the string
+ IF ix<1 OR ix>DIM(s) THEN RETURN 0; END;
+ RETURN s(ix);
+END;
+
+PV_SEG(s,a,n)
+BEGIN
+ // n characters from position a, "" when empty or out of range
+ IF n≤0 OR a>DIM(s) OR a<1 THEN RETURN ""; END;
+ RETURN MID(s,a,n);
+END;
+
+PV_LEFTN(s,n)
+BEGIN
+ IF n≤0 THEN RETURN ""; END;
+ IF n≥DIM(s) THEN RETURN s; END;
+ RETURN LEFT(s,n);
+END;
+
+PV_AFTER(s,n)
+BEGIN
+ // text after the first n characters
+ IF n≥DIM(s) THEN RETURN ""; END;
+ IF n≤0 THEN RETURN s; END;
+ RETURN MID(s,n+1);
+END;
+
+PV_SPACES(n)
+BEGIN
+ RETURN PV_LEFTN("                                        ",n);
+END;
+
+PV_CUR()
+BEGIN
+ RETURN BUF(CY);
+END;
+
+PV_SETCUR(s)
+BEGIN
+ BUF(CY):=s; DIRTY:=1;
+END;
+
+PV_ISW(c)
+BEGIN
+ RETURN (c≥65 AND c≤90) OR (c≥97 AND c≤122) OR (c≥48 AND c≤57) OR c==95 OR c>127;
+END;
+
+PV_INDENT(s)
+BEGIN
+ LOCAL ix, n;
+ ix:=1; n:=DIM(s);
+ WHILE ix≤n AND PV_CH(s,ix)==32 DO ix:=ix+1; END;
+ RETURN ix-1;
+END;
+
+PV_CLAMP()
+BEGIN
+ CY:=MAX(1,MIN(CY,SIZE(BUF)));
+ CX:=MAX(0,MIN(CX,DIM(PV_CUR())));
+END;
+
+PV_MEAS(s)
+BEGIN
+ IF DIM(s)==0 THEN RETURN 0; END;
+ RETURN TEXTOUT_P(s,G9,0,0,FONT,0);
+END;
+
+PV_INSL(at,s)
+BEGIN
+ // insert line s after line at (0 = at the top)
+ LOCAL a, b;
+ a:={}; b:={};
+ IF at>0 THEN a:=SUB(BUF,1,at); END;
+ IF at<SIZE(BUF) THEN b:=SUB(BUF,at+1,SIZE(BUF)); END;
+ BUF:=CONCAT(CONCAT(a,{s}),b);
+ DIRTY:=1;
+END;
+
+PV_DELL(at)
+BEGIN
+ LOCAL a, b;
+ a:={}; b:={};
+ IF SIZE(BUF)==1 THEN BUF:={""}; DIRTY:=1; RETURN; END;
+ IF at>1 THEN a:=SUB(BUF,1,at-1); END;
+ IF at<SIZE(BUF) THEN b:=SUB(BUF,at+1,SIZE(BUF)); END;
+ BUF:=CONCAT(a,b);
+ DIRTY:=1;
+END;
+
+PV_SNAP()
+BEGIN
+ UNDOS:=CONCAT(UNDOS,{{BUF,CX,CY}});
+ IF SIZE(UNDOS)>15 THEN UNDOS:=SUB(UNDOS,2,SIZE(UNDOS)); END;
+ REDOS:={};
+END;
+
+PV_UNDO1()
+BEGIN
+ LOCAL u;
+ IF SIZE(UNDOS)==0 THEN MSG:="Nothing to undo"; RETURN; END;
+ u:=UNDOS(SIZE(UNDOS));
+ IF SIZE(UNDOS)==1 THEN UNDOS:={}; ELSE UNDOS:=SUB(UNDOS,1,SIZE(UNDOS)-1); END;
+ REDOS:=CONCAT(REDOS,{{BUF,CX,CY}});
+ BUF:=u(1); CX:=u(2); CY:=u(3); DIRTY:=1; PV_CLAMP(); FULLRD:=1;
+ MSG:="Undone";
+END;
+
+PV_REDO1()
+BEGIN
+ LOCAL u;
+ IF SIZE(REDOS)==0 THEN MSG:="Nothing to redo"; RETURN; END;
+ u:=REDOS(SIZE(REDOS));
+ IF SIZE(REDOS)==1 THEN REDOS:={}; ELSE REDOS:=SUB(REDOS,1,SIZE(REDOS)-1); END;
+ UNDOS:=CONCAT(UNDOS,{{BUF,CX,CY}});
+ BUF:=u(1); CX:=u(2); CY:=u(3); DIRTY:=1; PV_CLAMP(); FULLRD:=1;
+ MSG:="Redone";
+END;
+
+PV_BUSY(t)
+BEGIN
+ // message box drawn straight on the screen, for slow steps
+ RECT_P(G0,20,95,299,135,C_BAR);
+ TEXTOUT_P(t,G0,32,108,2,C_BART);
+END;
+
+PV_PICK(title,items)
+BEGIN
+ // keyboard-first list: digits pick the shown entries, Up/Down + Enter,
+ // Left/Right page, Esc cancels, tap picks. Up to 10 entries: 0 picks the 10th.
+ // Longer lists: 9 per page and 0 goes to the next page. Returns the index, 0 if cancelled.
+ LOCAL n, sel, tp, rows, k, ix;
+ LOCAL y, bxl, byt, h, done, res;
+ LOCAL d, more, gotdown;
+ n:=SIZE(items); sel:=1; tp:=1; res:=0; done:=0; gotdown:=0;
+ IF n==0 THEN RETURN 0; END;
+ more:=IFTE(n>10,1,0); rows:=IFTE(more,9,n);
+ h:=(rows+more)*15+18; bxl:=24; byt:=IP((240-h)/2);
+ REPEAT
+  IF sel<tp THEN tp:=sel; END;
+  IF sel≥tp+rows THEN tp:=sel-rows+1; END;
+  RECT_P(G0,bxl-2,byt-2,321-bxl,byt+h+1,C_BAR);
+  RECT_P(G0,bxl,byt+15,319-bxl,byt+h-1,C_BG);
+  TEXTOUT_P(title+IFTE(n>rows,"  ("+STRING(sel)+"/"+STRING(n)+")",""),G0,bxl+4,byt+2,FONT,C_BART);
+  FOR ix FROM 0 TO rows-1 DO
+   IF tp+ix>n THEN BREAK; END;
+   y:=byt+17+ix*15;
+   IF tp+ix==sel THEN RECT_P(G0,bxl,y-1,319-bxl,y+13,C_LINE); END;
+   TEXTOUT_P(STRING((ix+1) MOD 10),G0,bxl+4,y,FONT,C_KW);
+   TEXTOUT_P(items(tp+ix),G0,bxl+18,y,FONT,C_TXT);
+  END;
+  IF more THEN
+   y:=byt+17+rows*15;
+   RECT_P(G0,bxl,y-1,319-bxl,y+13,C_GUT);
+   TEXTOUT_P("0",G0,bxl+4,y,FONT,C_KW);
+   TEXTOUT_P("next page  ("+STRING(IP((tp-1)/rows)+1)+"/"+STRING(IP((n-1)/rows)+1)+")",G0,bxl+18,y,FONT,C_COM);
+  END;
+  k:=WAIT(-1);
+  IF TYPE(k)==6 THEN
+   IF TYPE(k(1))==6 THEN k:=k(1); END;
+   IF SIZE(k)≥3 THEN
+    IF k(1)==0 THEN gotdown:=1; END;
+    IF k(1)==3 AND gotdown THEN
+     ix:=IP((k(3)-byt-17)/15);
+     IF k(3)≥byt+17 AND ix==rows AND more THEN
+      tp:=tp+rows; IF tp>n THEN tp:=1; END; sel:=tp;
+     ELSE
+      IF k(3)≥byt+17 AND ix<rows AND tp+ix≤n THEN res:=tp+ix; END;
+      done:=1;
+     END;
+    END;
+   END;
+  ELSE
+   d:=POS(DIGITK,k);
+   IF d==10 AND more THEN
+    tp:=tp+rows; IF tp>n THEN tp:=1; END; sel:=tp;
+   ELSE
+    IF d AND tp+d-1≤n THEN res:=tp+d-1; done:=1; END;
+   END;
+   IF k==2 THEN sel:=IFTE(sel>1,sel-1,n); END;
+   IF k==12 THEN sel:=IFTE(sel<n,sel+1,1); END;
+   IF k==7 THEN sel:=MAX(1,sel-rows); END;
+   IF k==8 THEN sel:=MIN(n,sel+rows); END;
+   IF k==30 THEN res:=sel; done:=1; END;
+   IF k==4 THEN done:=1; END;
+  END;
+ UNTIL done;
+ RETURN res;
+END;
+
+// ---------------- drawing ----------------
+PV_HL(s,x,y)
+BEGIN
+ // one line with syntax colours, from character LEFT0+1
+ LOCAL n, ix, j, c, t, clr;
+ n:=DIM(s); ix:=LEFT0+1;
+ WHILE ix≤n AND x<320 DO
+  c:=PV_CH(s,ix);
+  CASE
+   IF c==47 AND PV_CH(s,ix+1)==47 THEN
+    TEXTOUT_P(MID(s,ix),G1,x,y,FONT,C_COM); RETURN;
+   END;
+   IF c==34 THEN
+    j:=ix+1;
+    WHILE j≤n AND PV_CH(s,j)≠34 DO j:=j+1; END;
+    t:=MID(s,ix,j-ix+1); clr:=C_STR; ix:=j+1;
+   END;
+   IF (c≥48 AND c≤57) OR c==35 THEN
+    j:=ix+1;
+    WHILE j≤n AND (PV_ISW(PV_CH(s,j)) OR PV_CH(s,j)==46) DO j:=j+1; END;
+    t:=MID(s,ix,j-ix); clr:=C_NUM; ix:=j;
+   END;
+   IF PV_ISW(c) THEN
+    j:=ix+1;
+    WHILE j≤n AND PV_ISW(PV_CH(s,j)) DO j:=j+1; END;
+    t:=MID(s,ix,j-ix); ix:=j;
+    clr:=IFTE(POS(KW,t),C_KW,IFTE(POS(FNS,t),C_FN,C_TXT));
+   END;
+   IF c==32 THEN
+    j:=ix+1;
+    WHILE j≤n AND PV_CH(s,j)==32 DO j:=j+1; END;
+    t:=MID(s,ix,j-ix); clr:=C_TXT; ix:=j;
+   END;
+   DEFAULT
+    t:=CHAR(c); clr:=C_OP; ix:=ix+1;
+  END;
+  x:=TEXTOUT_P(t,G1,x,y,FONT,clr);
+ END;
+END;
+
+PV_FIXVIEW()
+BEGIN
+ LOCAL w;
+ PV_CLAMP();
+ IF FREEVIEW THEN
+  TOPL:=MAX(1,MIN(TOPL,MAX(1,SIZE(BUF)-NROWS+1)));
+ ELSE
+  IF CY<TOPL THEN TOPL:=CY; END;
+  IF CY≥TOPL+NROWS THEN TOPL:=CY-NROWS+1; END;
+ END;
+ GW:=PV_MEAS(STRING(SIZE(BUF)))+8;
+ IF FREEVIEW THEN RETURN; END;
+ IF CX<LEFT0 THEN LEFT0:=MAX(0,CX-6); END;
+ w:=PV_MEAS(PV_SEG(PV_CUR(),LEFT0+1,CX-LEFT0));
+ WHILE GW+2+w>310 AND LEFT0<CX DO
+  LEFT0:=LEFT0+6;
+  w:=PV_MEAS(PV_SEG(PV_CUR(),LEFT0+1,CX-LEFT0));
+ END;
+END;
+
+PV_STATUS()
+BEGIN
+ LOCAL m, x, lc;
+ RECT_P(G1,0,0,319,TOPY-2,C_BAR);
+ m:="123";
+ IF AL==1 THEN m:="A"; END;
+ IF AL==2 THEN m:="ABC"; END;
+ IF AL==3 THEN m:="a"; END;
+ IF AL==4 THEN m:="abc"; END;
+ IF SHF THEN m:=m+" ⇧"; END;
+ x:=TEXTOUT_P(m,G1,2,0,FONT,#80FF80h);
+ TEXTOUT_P(IFTE(MSG≠"",MSG,FNAME+IFTE(DIRTY,"*","")),G1,x+10,0,FONT,IFTE(MSG≠"",#FFD060h,C_BART));
+ lc:=STRING(CY)+":"+STRING(CX+1);
+ TEXTOUT_P(lc,G1,318-PV_MEAS(lc),0,FONT,C_BART);
+END;
+
+PV_BAR(lb,hi,clr)
+BEGIN
+ // touch bar drawn by PLEDIT: 6 buttons of 53 pixels, hi = highlighted button
+ LOCAL ix, x, w, t;
+ RECT_P(G1,0,219,319,239,C_BAR);
+ FOR ix FROM 1 TO 6 DO
+  x:=(ix-1)*53+1; t:=lb(ix);
+  IF t≠"" THEN
+   RECT_P(G1,x,221,x+50,238,IFTE(ix==hi,C_CUR,clr));
+   w:=PV_MEAS(t);
+   WHILE w>48 AND DIM(t)>1 DO t:=LEFT(t,DIM(t)-1); w:=PV_MEAS(t); END;
+   TEXTOUT_P(t,G1,x+25-IP(w/2),224,FONT,C_BART);
+  END;
+ END;
+END;
+
+PV_MENUBAR()
+BEGIN
+ // completions while typing, Shift layer, or the normal buttons
+ LOCAL ix, m;
+ IF SIZE(SUG)>0 THEN
+  m:={};
+  FOR ix FROM 1 TO 6 DO
+   IF ix≤SIZE(SUG) THEN m:=CONCAT(m,{SUG(ix)}); ELSE m:=CONCAT(m,{""}); END;
+  END;
+  PV_BAR(m,IFTE(BARHI,BARHI,SUGI),#2E6E5Ah);
+ ELSE
+  IF SHF THEN
+   PV_BAR({"Cut ln","Comment","Go to","Save","Toolbox","Templ."},BARHI,#6A3E8Ah);
+  ELSE
+   PV_BAR({"Copy ln","Paste","Undo","Redo","Find","Actions"},BARHI,#3C4878h);
+  END;
+ END;
+END;
+
+PV_ROW(li)
+BEGIN
+ // draw one screen row of the text area into G1 (number, text, cursor)
+ LOCAL y, x;
+ IF li<TOPL OR li≥TOPL+NROWS THEN RETURN; END;
+ y:=TOPY+(li-TOPL)*ROWH;
+ RECT_P(G1,0,y,GW-3,y+ROWH-1,C_GUT);
+ RECT_P(G1,GW-2,y,319,y+ROWH-1,IFTE(li==CY,C_LINE,C_BG));
+ IF li>SIZE(BUF) THEN RETURN; END;
+ TEXTOUT_P(STRING(li),G1,GW-5-PV_MEAS(STRING(li)),y,FONT,IFTE(li==CY,C_TXT,C_LN));
+ PV_HL(BUF(li),GW+2,y);
+ IF li==CY AND CX≥LEFT0 THEN
+  x:=GW+2+PV_MEAS(PV_SEG(PV_CUR(),LEFT0+1,CX-LEFT0));
+  RECT_P(G1,x,y,x+1,y+ROWH-2,C_CUR);
+ END;
+END;
+
+PV_DRW()
+BEGIN
+ // redraw only what changed: scrolled rows are shifted, not redrawn
+ LOCAL ix, d, bk, yb, th, ty;
+ PV_FIXVIEW();
+ yb:=TOPY+NROWS*ROWH;
+ IF FULLRD OR GW≠LGW OR LEFT0≠LLEFT OR SIZE(BUF)≠LNUM OR ABS(TOPL-LTOP)≥NROWS THEN
+  RECT_P(G1,0,0,319,218,C_BG);
+  FOR ix FROM 0 TO NROWS-1 DO PV_ROW(TOPL+ix); END;
+  RECT_P(G1,0,yb,GW-3,218,C_GUT);
+  LBAR:="";
+ ELSE
+  d:=TOPL-LTOP;
+  IF d>0 THEN
+   BLIT_P(G8,G1);
+   BLIT_P(G1,0,TOPY,320,yb-d*ROWH,G8,0,TOPY+d*ROWH,320,yb);
+   FOR ix FROM NROWS-d TO NROWS-1 DO PV_ROW(TOPL+ix); END;
+  END;
+  IF d<0 THEN
+   BLIT_P(G8,G1);
+   BLIT_P(G1,0,TOPY-d*ROWH,320,yb,G8,0,TOPY,320,yb+d*ROWH);
+   FOR ix FROM 0 TO -d-1 DO PV_ROW(TOPL+ix); END;
+  END;
+  IF LCY≠CY THEN PV_ROW(LCY); END;
+  PV_ROW(CY);
+ END;
+ LTOP:=TOPL; LCY:=CY; LGW:=GW; LLEFT:=LEFT0; LNUM:=SIZE(BUF); FULLRD:=0;
+ // scrollbar on the right edge (drag it to travel fast)
+ IF SIZE(BUF)>NROWS THEN
+  RECT_P(G1,315,TOPY,319,yb-1,C_GUT);
+  th:=MAX(10,IP(NROWS*ROWH*NROWS/SIZE(BUF)));
+  ty:=TOPY+IP((NROWS*ROWH-th)*(TOPL-1)/(SIZE(BUF)-NROWS));
+  RECT_P(G1,315,ty,319,ty+th-1,IFTE(FREEVIEW,C_CUR,C_LN));
+ END;
+ PV_STATUS();
+ bk:=IFTE(SIZE(SUG),"S"+STRING(SUGI)+STRING(SUG),IFTE(SHF,"H","N"))+STRING(BARHI);
+ IF bk≠LBAR THEN PV_MENUBAR(); LBAR:=bk; END;
+ BLIT_P(G0,G1);
+END;
+
+// ---------------- completion ----------------
+PV_SCANLN(s)
+BEGIN
+ // add the identifiers of one line to the completion words
+ LOCAL j, k, n, t;
+ j:=1; n:=DIM(s);
+ WHILE j≤n DO
+  IF PV_ISW(PV_CH(s,j)) AND NOT (PV_CH(s,j)≥48 AND PV_CH(s,j)≤57) THEN
+   k:=j+1;
+   WHILE k≤n AND PV_ISW(PV_CH(s,k)) DO k:=k+1; END;
+   t:=MID(s,j,k-j);
+   IF DIM(t)≥2 AND SIZE(WORDS)<300 THEN
+    IF POS(WORDS,t)==0 AND POS(KW,t)==0 AND POS(FNS,t)==0 THEN WORDS:=CONCAT(WORDS,{t}); END;
+   END;
+   j:=k;
+  ELSE
+   j:=j+1;
+  END;
+ END;
+END;
+
+PV_SCANW()
+BEGIN
+ // names declared in the file: LOCAL / EXPORT lines and function headers only (fast)
+ LOCAL ix, s, t;
+ WORDS:={};
+ FOR ix FROM 1 TO SIZE(BUF) DO
+  s:=BUF(ix);
+  t:=UPPER(PV_AFTER(s,PV_INDENT(s)));
+  IF LEFT(t,5)=="LOCAL" OR LEFT(t,6)=="EXPORT" OR (PV_INDENT(s)==0 AND INSTRING(s,"(") AND NOT INSTRING(s,";")) THEN
+   PV_SCANLN(s);
+  END;
+ END;
+END;
+
+PV_PREFIX()
+BEGIN
+ LOCAL s, ix;
+ s:=PV_CUR(); ix:=CX;
+ WHILE ix>0 AND PV_ISW(PV_CH(s,ix)) DO ix:=ix-1; END;
+ RETURN PV_SEG(s,ix+1,CX-ix);
+END;
+
+PV_SUGG()
+BEGIN
+ LOCAL p, u, al, ix, w;
+ SUG:={}; SUGI:=1;
+ p:=PV_PREFIX();
+ IF DIM(p)<2 THEN RETURN; END;
+ u:=UPPER(p);
+ al:=CONCAT(CONCAT(KW,FNS),WORDS);
+ FOR ix FROM 1 TO SIZE(al) DO
+  w:=al(ix);
+  IF DIM(w)>DIM(p) AND UPPER(LEFT(w,DIM(p)))==u THEN
+   SUG:=CONCAT(SUG,{w});
+   IF SIZE(SUG)≥6 THEN BREAK; END;
+  END;
+ END;
+END;
+
+PV_INSERTWORD(w,prefixlen)
+BEGIN
+ // replace the typed prefix by w; functions get () with the cursor inside
+ LOCAL s, rs;
+ PV_SNAP();
+ s:=PV_CUR(); rs:=PV_AFTER(s,CX);
+ IF POS(FNS,w) AND LEFT(rs,1)≠"(" THEN
+  PV_SETCUR(PV_LEFTN(s,CX-prefixlen)+w+"()"+rs);
+  CX:=CX-prefixlen+DIM(w)+1;
+ ELSE
+  PV_SETCUR(PV_LEFTN(s,CX-prefixlen)+w+rs);
+  CX:=CX-prefixlen+DIM(w);
+ END;
+ SUG:={}; TYPING:=0;
+END;
+
+PV_ACCEPT(ix)
+BEGIN
+ IF ix<1 OR ix>SIZE(SUG) THEN RETURN; END;
+ PV_INSERTWORD(SUG(ix),DIM(PV_PREFIX()));
+END;
+
+// ---------------- catalogs: Toolbox, Template, Vars ----------------
+PV_ITEMNAME(it)
+BEGIN
+ // "MID(string,start,length)|..." -> "MID"
+ LOCAL p, q;
+ p:=INSTRING(it,"("); q:=INSTRING(it,"|");
+ IF p==0 OR (q AND q<p) THEN p:=q; END;
+ IF p==0 THEN RETURN it; END;
+ RETURN LEFT(it,p-1);
+END;
+
+PV_ITEMPART(it,part)
+BEGIN
+ // part 1: "NAME(arguments)", part 2: description
+ LOCAL q;
+ q:=INSTRING(it,"|");
+ IF q==0 THEN RETURN IFTE(part==1,it,""); END;
+ RETURN IFTE(part==1,LEFT(it,q-1),MID(it,q+1));
+END;
+
+PV_TOOLBOX()
+BEGIN
+ // full-screen instruction menu: category tabs, digits insert, Alpha searches
+ LOCAL items, flt, amode, sel, tp, k;
+ LOCAL ix, y, d, it, x, done;
+ LOCAL res, c, cats, lst, rw;
+ LOCAL gotdown, sx, sy, ex, ey, f;
+ FULLRD:=1; gotdown:=0;
+ cats:={"Prog","I/O","Draw","Text","List","Math","Sys"};
+ flt:=""; amode:=0; sel:=TBSEL; tp:=1; done:=0; res:="";
+ REPEAT
+  IF flt=="" THEN
+   items:=CAT(TBCAT,2);
+  ELSE
+   items:={};
+   FOR c FROM 1 TO SIZE(CAT) DO
+    lst:=CAT(c,2);
+    FOR ix FROM 1 TO SIZE(lst) DO
+     IF INSTRING(UPPER(PV_ITEMNAME(lst(ix))),flt)==1 THEN items:=CONCAT(items,{lst(ix)}); END;
+    END;
+   END;
+  END;
+  sel:=MAX(1,MIN(sel,SIZE(items)));
+  IF sel<tp THEN tp:=sel; END;
+  IF sel≥tp+9 THEN tp:=sel-8; END;
+  // title, tabs, list, description
+  RECT_P(G1,C_BG);
+  RECT_P(G1,0,0,319,TOPY-2,C_BAR);
+  IF flt≠"" OR amode THEN
+   TEXTOUT_P("Toolbox   search: "+flt+IFTE(amode,"_",""),G1,2,0,FONT,#FFD060h);
+  ELSE
+   TEXTOUT_P("Toolbox   1-9 insert   0 next page   Alpha search",G1,2,0,FONT,C_BART);
+  END;
+  FOR c FROM 1 TO 7 DO
+   x:=(c-1)*45;
+   IF c==TBCAT AND flt=="" THEN RECT_P(G1,x,TOPY,x+44,TOPY+13,C_KW); END;
+   TEXTOUT_P(cats(c),G1,x+6,TOPY+1,FONT,IFTE(c==TBCAT AND flt=="",C_BART,C_TXT));
+  END;
+  IF SIZE(items)==0 THEN TEXTOUT_P("No instruction starts with "+flt,G1,8,40,FONT,C_COM); END;
+  FOR ix FROM 0 TO 8 DO
+   IF tp+ix>SIZE(items) THEN BREAK; END;
+   y:=TOPY+17+ix*15;
+   it:=items(tp+ix);
+   IF tp+ix==sel THEN RECT_P(G1,0,y-1,319,y+13,C_LINE); END;
+   TEXTOUT_P(STRING(ix+1),G1,4,y,FONT,C_LN);
+   x:=TEXTOUT_P(PV_ITEMNAME(it),G1,18,y,FONT,IFTE(POS(KW,PV_ITEMNAME(it)),C_KW,C_FN));
+   TEXTOUT_P(MID(PV_ITEMPART(it,1),DIM(PV_ITEMNAME(it))+1),G1,x,y,FONT,C_COM);
+  END;
+  IF SIZE(items)>9 THEN
+   y:=TOPY+17+9*15;
+   TEXTOUT_P("0",G1,4,y,FONT,C_LN);
+   TEXTOUT_P("next page  ("+STRING(IP((tp-1)/9)+1)+"/"+STRING(IP((SIZE(items)-1)/9)+1)+")",G1,18,y,FONT,C_COM);
+  END;
+  RECT_P(G1,0,TOPY+168,319,218,C_GUT);
+  IF SIZE(items) THEN
+   TEXTOUT_P(PV_ITEMPART(items(sel),1),G1,4,TOPY+171,FONT,C_TXT);
+   TEXTOUT_P(PV_ITEMPART(items(sel),2),G1,4,TOPY+186,FONT,C_KW);
+  END;
+  PV_BAR({"◀ Tab","Tab ▶","Page","Search","Insert","Close"},IFTE(amode,4,0),#3C4878h);
+  BLIT_P(G0,G1);
+  k:=WAIT(-1);
+  IF TYPE(k)==6 THEN
+   IF TYPE(k(1))==6 THEN k:=k(1); END;
+   IF SIZE(k)≥3 THEN
+    IF k(1)==0 THEN
+     // follow the finger: a swipe changes tab (sideways) or page (up/down)
+     gotdown:=1; sx:=k(2); sy:=k(3); ex:=sx; ey:=sy;
+     REPEAT
+      f:=PV_FINGER(MOUSE());
+      IF SIZE(f)≥2 THEN ex:=f(1); ey:=f(2); END;
+     UNTIL SIZE(f)<2;
+     IF ABS(ex-sx)>50 AND ABS(ex-sx)>ABS(ey-sy) THEN
+      gotdown:=0; flt:=""; amode:=0; sel:=1; tp:=1;
+      IF ex<sx THEN TBCAT:=IFTE(TBCAT==7,1,TBCAT+1); ELSE TBCAT:=IFTE(TBCAT==1,7,TBCAT-1); END;
+     END;
+     IF ABS(ey-sy)>40 AND ABS(ey-sy)≥ABS(ex-sx) AND SIZE(items)>9 THEN
+      gotdown:=0;
+      IF ey<sy THEN
+       tp:=tp+9; IF tp>SIZE(items) THEN tp:=1; END;
+      ELSE
+       tp:=tp-9; IF tp<1 THEN tp:=9*IP((SIZE(items)-1)/9)+1; END;
+      END;
+      sel:=tp;
+     END;
+    END;
+    IF k(1)==3 AND gotdown THEN
+     IF k(3)≥TOPY AND k(3)<TOPY+14 THEN TBCAT:=MIN(7,IP(k(2)/45)+1); flt:=""; sel:=1; tp:=1; END;
+     ix:=IP((k(3)-TOPY-17)/15);
+     IF k(3)≥TOPY+17 AND ix≤8 AND tp+ix≤SIZE(items) THEN res:=items(tp+ix); done:=1; END;
+     IF k(3)≥TOPY+17 AND ix==9 AND SIZE(items)>9 THEN tp:=tp+9; IF tp>SIZE(items) THEN tp:=1; END; sel:=tp; END;
+     IF k(3)≥219 THEN
+      d:=MIN(6,IP(k(2)/53)+1);
+      CASE
+       IF d==1 THEN TBCAT:=IFTE(TBCAT==1,7,TBCAT-1); flt:=""; amode:=0; sel:=1; tp:=1; END;
+       IF d==2 THEN TBCAT:=IFTE(TBCAT==7,1,TBCAT+1); flt:=""; amode:=0; sel:=1; tp:=1; END;
+       IF d==3 THEN tp:=tp+9; IF tp>SIZE(items) THEN tp:=1; END; sel:=tp; END;
+       IF d==4 THEN amode:=1-amode; END;
+       IF d==5 THEN IF SIZE(items) THEN res:=items(sel); done:=1; END; END;
+       IF d==6 THEN done:=1; END;
+      END;
+     END;
+    END;
+   END;
+  ELSE
+   IF amode THEN
+    // typing a search: letters, Backspace, Alpha or Esc to stop
+    CASE
+     IF k==36 OR k==4 THEN amode:=0; END;
+     IF k==19 THEN flt:=PV_LEFTN(flt,DIM(flt)-1); sel:=1; tp:=1; END;
+     IF k==30 THEN IF SIZE(items) THEN res:=items(sel); done:=1; END; END;
+     IF k==2 THEN sel:=MAX(1,sel-1); END;
+     IF k==12 THEN sel:=sel+1; END;
+     DEFAULT
+      rw:=POS(KC,k);
+      IF rw THEN
+       IF KT(3,rw)≠"" AND DIM(KT(3,rw))==1 THEN flt:=flt+KT(3,rw); sel:=1; tp:=1; END;
+      END;
+    END;
+   ELSE
+    d:=POS(DIGITK,k);
+    IF d==10 THEN
+     tp:=tp+9; IF tp>SIZE(items) THEN tp:=1; END; sel:=tp;
+    ELSE
+     IF d AND tp+d-1≤SIZE(items) THEN res:=items(tp+d-1); done:=1; END;
+    END;
+    CASE
+     IF k==7 THEN TBCAT:=IFTE(TBCAT==1,7,TBCAT-1); flt:=""; sel:=1; tp:=1; END;
+     IF k==8 THEN TBCAT:=IFTE(TBCAT==7,1,TBCAT+1); flt:=""; sel:=1; tp:=1; END;
+     IF k==2 THEN sel:=IFTE(sel>1,sel-1,SIZE(items)); END;
+     IF k==12 THEN sel:=IFTE(sel<SIZE(items),sel+1,1); END;
+     IF k==30 THEN IF SIZE(items) THEN res:=items(sel); done:=1; END; END;
+     IF k==36 THEN amode:=1; END;
+     IF k==19 THEN flt:=PV_LEFTN(flt,DIM(flt)-1); sel:=1; tp:=1; END;
+     IF k==4 THEN IF flt≠"" THEN flt:=""; sel:=1; tp:=1; ELSE done:=1; END; END;
+    END;
+   END;
+  END;
+ UNTIL done;
+ TBSEL:=sel;
+ IF res≠"" THEN
+  it:=PV_ITEMNAME(res);
+  IF POS(KW,it) THEN it:=it+" "; END;
+  PV_INSERTWORD(it,0);
+ END;
+END;
+
+PV_TEMPLATES()
+BEGIN
+ LOCAL c, ind, sp, b;
+ c:=PV_PICK("Template",{"IF … THEN … END","IF … THEN … ELSE … END","FOR … FROM … TO … DO","WHILE … DO","REPEAT … UNTIL","CASE","IFERR … THEN","Function","LOCAL"});
+ IF c==0 THEN RETURN; END;
+ PV_SNAP();
+ ind:=PV_INDENT(PV_CUR()); sp:=PV_SPACES(ind); b:=sp+" ";
+ // replace the current line when it is empty, else insert below
+ IF DIM(PV_CUR())≠ind THEN PV_INSL(CY,sp); CY:=CY+1; END;
+ CASE
+  IF c==1 THEN PV_SETCUR(sp+"IF  THEN"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"END;"); CX:=ind+3; END;
+  IF c==2 THEN PV_SETCUR(sp+"IF  THEN"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"ELSE"); PV_INSL(CY+2,b); PV_INSL(CY+3,sp+"END;"); CX:=ind+3; END;
+  IF c==3 THEN PV_SETCUR(sp+"FOR k FROM 1 TO  DO"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"END;"); CX:=ind+18; END;
+  IF c==4 THEN PV_SETCUR(sp+"WHILE  DO"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"END;"); CX:=ind+6; END;
+  IF c==5 THEN PV_SETCUR(sp+"REPEAT"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"UNTIL ;"); CY:=CY+1; CX:=ind+1; END;
+  IF c==6 THEN PV_SETCUR(sp+"CASE"); PV_INSL(CY,b+"IF  THEN  END;"); PV_INSL(CY+1,b+"DEFAULT"); PV_INSL(CY+2,sp+"END;"); CY:=CY+1; CX:=ind+4; END;
+  IF c==7 THEN PV_SETCUR(sp+"IFERR"); PV_INSL(CY,b); PV_INSL(CY+1,sp+"THEN"); PV_INSL(CY+2,b); PV_INSL(CY+3,sp+"END;"); CY:=CY+1; CX:=ind+1; END;
+  IF c==8 THEN PV_SETCUR(sp+"NAME()"); PV_INSL(CY,sp+"BEGIN"); PV_INSL(CY+1,b); PV_INSL(CY+2,sp+"END;"); CX:=ind; END;
+  IF c==9 THEN PV_SETCUR(sp+"LOCAL ;"); CX:=ind+6; END;
+ END;
+ SUG:={}; TYPING:=0;
+END;
+
+PV_VARS()
+BEGIN
+ LOCAL c, names;
+ PV_SCANW();
+ IF SIZE(WORDS)==0 THEN MSG:="No names declared yet (LOCAL, EXPORT, functions)"; RETURN; END;
+ names:=SORT(WORDS);
+ c:=PV_PICK("Vars: names in this file",names);
+ IF c==0 THEN RETURN; END;
+ PV_INSERTWORD(names(c),0);
+END;
+
+// ---------------- line commands ----------------
+PV_CUTL()
+BEGIN
+ PV_SNAP(); CLIP:={PV_CUR()}; PV_DELL(CY); PV_CLAMP(); MSG:="Line cut";
+END;
+
+PV_COPYL()
+BEGIN
+ CLIP:={PV_CUR()}; MSG:="Line copied";
+END;
+
+PV_PASTEL()
+BEGIN
+ LOCAL ix;
+ IF SIZE(CLIP)==0 THEN MSG:="Nothing to paste"; RETURN; END;
+ PV_SNAP();
+ FOR ix FROM SIZE(CLIP) DOWNTO 1 DO PV_INSL(CY,CLIP(ix)); END;
+ CY:=CY+1; CX:=PV_INDENT(PV_CUR());
+END;
+
+PV_TOGGLECOM()
+BEGIN
+ LOCAL s, ind, body;
+ PV_SNAP();
+ s:=PV_CUR(); ind:=PV_INDENT(s); body:=PV_AFTER(s,ind);
+ IF LEFT(body,2)=="//" THEN
+  body:=PV_AFTER(body,2);
+  IF LEFT(body,1)==" " THEN body:=PV_AFTER(body,1); END;
+  PV_SETCUR(PV_LEFTN(s,ind)+body); CX:=MAX(0,CX-3);
+ ELSE
+  PV_SETCUR(PV_LEFTN(s,ind)+"// "+body); CX:=CX+3;
+ END;
+END;
+
+PV_LINEDELTA(s)
+BEGIN
+ // block openers minus closers on a line (strings and comments ignored)
+ LOCAL d, j, k, n, t, c;
+ d:=0; j:=1; n:=DIM(s);
+ WHILE j≤n DO
+  c:=PV_CH(s,j);
+  CASE
+   IF c==47 AND PV_CH(s,j+1)==47 THEN j:=n+1; END;
+   IF c==34 THEN j:=j+1; WHILE j≤n AND PV_CH(s,j)≠34 DO j:=j+1; END; j:=j+1; END;
+   IF PV_ISW(c) THEN
+    k:=j+1;
+    WHILE k≤n AND PV_ISW(PV_CH(s,k)) DO k:=k+1; END;
+    t:=MID(s,j,k-j);
+    IF POS({"BEGIN","IF","FOR","WHILE","REPEAT","CASE","IFERR"},t) THEN d:=d+1; END;
+    IF t=="END" OR t=="UNTIL" THEN d:=d-1; END;
+    j:=k;
+   END;
+   DEFAULT j:=j+1;
+  END;
+ END;
+ RETURN d;
+END;
+
+PV_MATCHBLK()
+BEGIN
+ // jump to the other end of the block that starts or ends on this line
+ LOCAL d, depth, ix;
+ d:=PV_LINEDELTA(PV_CUR());
+ IF d==0 THEN MSG:="No block starts or ends on this line"; RETURN; END;
+ depth:=d;
+ IF d>0 THEN
+  FOR ix FROM CY+1 TO SIZE(BUF) DO
+   depth:=depth+PV_LINEDELTA(BUF(ix));
+   IF depth≤0 THEN CY:=ix; CX:=PV_INDENT(BUF(ix)); RETURN; END;
+  END;
+ ELSE
+  FOR ix FROM CY-1 DOWNTO 1 DO
+   depth:=depth+PV_LINEDELTA(BUF(ix));
+   IF depth≥0 THEN CY:=ix; CX:=PV_INDENT(BUF(ix)); RETURN; END;
+  END;
+ END;
+ MSG:="No matching end";
+END;
+
+// ---------------- typing ----------------
+PV_TYPED(t)
+BEGIN
+ LOCAL s;
+ IF NOT TYPING THEN PV_SNAP(); TYPING:=1; END;
+ s:=PV_CUR();
+ PV_SETCUR(PV_LEFTN(s,CX)+t+PV_AFTER(s,CX));
+ // "SIN()" and friends: cursor between the brackets
+ IF DIM(t)≥2 AND RIGHT(t,2)=="()" THEN CX:=CX+DIM(t)-1; ELSE CX:=CX+DIM(t); END;
+ PV_SUGG();
+END;
+
+PV_NEWLINE()
+BEGIN
+ LOCAL s, ind, hd, u;
+ PV_SNAP();
+ s:=PV_CUR(); ind:=PV_INDENT(s); hd:=PV_LEFTN(s,CX); u:=UPPER(hd);
+ // one more space of indent after a block opener
+ IF RIGHT(u,5)=="BEGIN" OR RIGHT(u,4)=="THEN" OR RIGHT(u,2)=="DO" OR RIGHT(u,6)=="REPEAT" OR RIGHT(u,4)=="ELSE" THEN
+  ind:=ind+1;
+ END;
+ PV_SETCUR(hd);
+ PV_INSL(CY,PV_SPACES(ind)+PV_AFTER(s,CX));
+ CY:=CY+1; CX:=ind;
+ SUG:={}; TYPING:=0;
+END;
+
+PV_BACKSPACE(forward)
+BEGIN
+ LOCAL s;
+ IF NOT TYPING THEN PV_SNAP(); TYPING:=1; END;
+ s:=PV_CUR();
+ IF forward THEN
+  IF CX<DIM(s) THEN
+   PV_SETCUR(PV_LEFTN(s,CX)+PV_AFTER(s,CX+1));
+  ELSE
+   IF CY<SIZE(BUF) THEN PV_SETCUR(s+BUF(CY+1)); PV_DELL(CY+1); END;
+  END;
+ ELSE
+  IF CX>0 THEN
+   PV_SETCUR(PV_LEFTN(s,CX-1)+PV_AFTER(s,CX)); CX:=CX-1;
+  ELSE
+   IF CY>1 THEN CX:=DIM(BUF(CY-1)); BUF(CY-1):=BUF(CY-1)+s; PV_DELL(CY); CY:=CY-1; END;
+  END;
+ END;
+ PV_SUGG();
+END;
+
+PV_ALPHA()
+BEGIN
+ // like the calculator: Alpha = one capital, Alpha twice = caps lock,
+ // Shift+Alpha = small letters (twice: lock), Alpha in a lock = back to numbers
+ IF SHF THEN
+  AL:=IFTE(AL==3,4,3); SHF:=0; RETURN;
+ END;
+ IF AL==0 THEN AL:=1; RETURN; END;
+ IF AL==1 THEN AL:=2; RETURN; END;
+ AL:=0;
+END;
+
+// ---------------- keys ----------------
+PV_KEY(k)
+BEGIN
+ LOCAL ix, rw;
+ IF k≠19 THEN TYPING:=0; END;
+ FREEVIEW:=0;
+ CASE
+  IF k==41 THEN SHF:=1-SHF; RETURN; END;
+  IF k==36 THEN PV_ALPHA(); RETURN; END;
+  IF k==4 THEN
+   // Esc: cancel shift / letters / completion, else quit
+   IF SHF OR AL OR SIZE(SUG) THEN SHF:=0; AL:=0; SUG:={}; ELSE PV_QUITF(); END;
+   RETURN;
+  END;
+  IF k==3 THEN PV_HELPS(); RETURN; END;
+  IF k==13 THEN IF SIZE(SUG) THEN PV_ACCEPT(SUGI); ELSE PV_ACTIONS(); END; RETURN; END;
+  IF k==9 THEN
+   IF SIZE(SUG) THEN SUGI:=IFTE(SUGI≥MIN(6,SIZE(SUG)),1,SUGI+1); ELSE PV_TOGGLECOM(); END;
+   RETURN;
+  END;
+  IF k==7 THEN IF SHF THEN CX:=PV_INDENT(PV_CUR()); ELSE CX:=CX-1; IF CX<0 AND CY>1 THEN CY:=CY-1; CX:=DIM(PV_CUR()); END; END; SHF:=0; SUG:={}; RETURN; END;
+  IF k==8 THEN IF SHF THEN CX:=DIM(PV_CUR()); ELSE CX:=CX+1; IF CX>DIM(PV_CUR()) AND CY<SIZE(BUF) THEN CY:=CY+1; CX:=0; END; END; SHF:=0; SUG:={}; RETURN; END;
+  IF k==2 THEN CY:=CY-IFTE(SHF,NROWS,1); SHF:=0; SUG:={}; RETURN; END;
+  IF k==12 THEN CY:=CY+IFTE(SHF,NROWS,1); SHF:=0; SUG:={}; RETURN; END;
+  IF k==30 THEN PV_NEWLINE(); RETURN; END;
+  IF k==19 THEN PV_BACKSPACE(SHF); SHF:=0; RETURN; END;
+  IF k==1 THEN PV_FIND1(0); RETURN; END;
+  IF k==11 THEN PV_FIND1(IFTE(SHF,-1,1)); SHF:=0; RETURN; END;
+  IF k==6 THEN PV_MATCHBLK(); RETURN; END;
+  IF k==5 THEN CY:=1; CX:=0; RETURN; END;
+  IF k==0 THEN CY:=SIZE(BUF); CX:=DIM(BUF(SIZE(BUF))); RETURN; END;
+  IF k==10 THEN PV_GOTO(); RETURN; END;
+ END;
+ // In number mode the Vars, Toolbox, Template and x t θ n keys type nothing: commands.
+ IF AL==0 AND NOT SHF THEN
+  CASE
+   IF k==14 THEN PV_VARS(); RETURN; END;
+   IF k==15 THEN PV_TOOLBOX(); RETURN; END;
+   IF k==16 THEN PV_TEMPLATES(); RETURN; END;
+   IF k==17 THEN PV_UNDO1(); RETURN; END;
+  END;
+ END;
+ ix:=POS(KC,k);
+ IF ix==0 THEN RETURN; END;
+ rw:=1+SHF;
+ IF AL==1 OR AL==2 THEN rw:=IFTE(SHF,4,3); END;
+ IF AL==3 OR AL==4 THEN rw:=IFTE(SHF,3,4); END;
+ IF KT(rw,ix)≠"" THEN PV_TYPED(KT(rw,ix)); END;
+ SHF:=0;
+ IF AL==1 OR AL==3 THEN AL:=0; END;
+END;
+
+// ---------------- search, go to, files ----------------
+PV_FIND1(dir)
+BEGIN
+ // dir 0: ask, then search forward; 1 next; -1 previous
+ LOCAL q, ix, j, n, p;
+ q:=SRCH; n:=SIZE(BUF);
+ IF dir==0 THEN
+  IF NOT INPUT({{q,[2]}},"Find","Text:","Then Num = next, Shift+Num = previous") THEN RETURN; END;
+  SRCH:=q; dir:=1;
+ END;
+ IF SRCH=="" THEN MSG:="No search text"; RETURN; END;
+ IF dir==1 THEN
+  p:=INSTRING(PV_AFTER(PV_CUR(),CX+1),SRCH);
+  IF p THEN CX:=CX+p; RETURN; END;
+ END;
+ FOR j FROM 1 TO n DO
+  ix:=IFTE(dir==1,(CY+j-1) MOD n+1,(CY-j-1+n) MOD n+1);
+  p:=INSTRING(BUF(ix),SRCH);
+  IF p THEN CY:=ix; CX:=p-1; RETURN; END;
+ END;
+ MSG:="Not found: "+SRCH;
+END;
+
+PV_GOTO()
+BEGIN
+ LOCAL q;
+ q:=CY;
+ IF NOT INPUT({{q,[0]}},"Go to line","Line:") THEN RETURN; END;
+ CY:=MAX(1,MIN(IP(q),SIZE(BUF))); CX:=PV_INDENT(PV_CUR());
+END;
+
+PV_SPLIT(s)
+BEGIN
+ // text -> list of lines, in chunks so long programs load fast
+ LOCAL ou, total, at, chunk, p, nl;
+ LOCAL li;
+ ou:={}; total:=DIM(s); at:=1; chunk:=""; nl:=CHAR(10);
+ WHILE at≤total DO
+  chunk:=chunk+MID(s,at,2000); at:=at+2000;
+  p:=INSTRING(chunk,nl);
+  WHILE p DO
+   li:=PV_LEFTN(chunk,p-1);
+   IF DIM(li) AND RIGHT(li,1)==CHAR(13) THEN li:=PV_LEFTN(li,DIM(li)-1); END;
+   ou:=CONCAT(ou,{li});
+   chunk:=PV_AFTER(chunk,p);
+   p:=INSTRING(chunk,nl);
+  END;
+  PV_BUSY("Loading "+FNAME+"…  "+STRING(SIZE(ou))+" lines");
+ END;
+ ou:=CONCAT(ou,{chunk});
+ RETURN ou;
+END;
+
+PV_LOADP(pn)
+BEGIN
+ LOCAL s;
+ FNAME:=pn;
+ PV_BUSY("Loading "+pn+"…");
+ IFERR s:=Programs(pn); THEN MSG:="Cannot open "+pn; RETURN 0; END;
+ BUF:=PV_SPLIT(s);
+ IF SIZE(BUF)==0 THEN BUF:={""}; END;
+ CX:=0; CY:=1; TOPL:=1; LEFT0:=0; DIRTY:=0; UNDOS:={}; FULLRD:=1;
+ PV_BUSY("Reading names…");
+ PV_SCANW();
+ MSG:="Opened "+pn+" ("+STRING(SIZE(BUF))+" lines)";
+ RETURN 1;
+END;
+
+PV_NEWF()
+BEGIN
+ LOCAL n;
+ n:="";
+ IF NOT INPUT({{n,[2]}},"New program","Name:","Letters and digits, starting with a letter") THEN RETURN 0; END;
+ IF n=="" THEN RETURN 0; END;
+ BUF:={"EXPORT "+n+"()","BEGIN"," ","END;"};
+ FNAME:=n; CX:=1; CY:=3; TOPL:=1; LEFT0:=0; DIRTY:=1; UNDOS:={}; FULLRD:=1;
+ PV_SCANW();
+ RETURN 1;
+END;
+
+PV_OPENF()
+BEGIN
+ LOCAL lst, sel;
+ lst:=CONCAT({"New program…"},Programs);
+ sel:=PV_PICK("PLEDIT: open a program",lst);
+ IF sel==0 THEN RETURN 0; END;
+ IF sel==1 THEN RETURN PV_NEWF(); END;
+ RETURN PV_LOADP(lst(sel));
+END;
+
+PV_SAVEF()
+BEGIN
+ LOCAL s, ix;
+ IF FNAME=="PLEDIT" THEN MSG:="Can't save over PLEDIT while it runs"; RETURN 0; END;
+ PV_BUSY("Saving "+FNAME+"…");
+ s:="";
+ FOR ix FROM 1 TO SIZE(BUF) DO
+  s:=s+BUF(ix)+IFTE(ix<SIZE(BUF),CHAR(10),"");
+ END;
+ IFERR Programs(FNAME):=s; THEN
+  MSG:="Saved, but it has errors: open it in the Program editor, Check";
+  DIRTY:=0; RETURN 1;
+ END;
+ DIRTY:=0; MSG:="Saved "+FNAME;
+ PV_SCANW();
+ RETURN 1;
+END;
+
+PV_QUITF()
+BEGIN
+ LOCAL c;
+ c:=1;
+ IF DIRTY THEN
+  c:=PV_PICK("Unsaved changes",{"Save and quit","Quit without saving","Keep editing"});
+  IF c==0 OR c==3 THEN RETURN; END;
+  IF c==1 AND NOT PV_SAVEF() THEN RETURN; END;
+ END;
+ QUIT:=1;
+END;
+
+PV_ACTIONS()
+BEGIN
+ // the action menu (Menu key): digits pick instantly
+ LOCAL c;
+ c:=PV_PICK("Actions",{"Copy line","Cut line","Paste","Undo","Redo","Find…","Find next","Go to line…","Save","File: open, new, quit…"});
+ CASE
+  IF c==1 THEN PV_COPYL(); END;
+  IF c==2 THEN PV_CUTL(); END;
+  IF c==3 THEN PV_PASTEL(); END;
+  IF c==4 THEN PV_UNDO1(); END;
+  IF c==5 THEN PV_REDO1(); END;
+  IF c==6 THEN PV_FIND1(0); END;
+  IF c==7 THEN PV_FIND1(1); END;
+  IF c==8 THEN PV_GOTO(); END;
+  IF c==9 THEN PV_SAVEF(); END;
+  IF c==10 THEN PV_FILEMENU(); END;
+ END;
+END;
+
+PV_FILEMENU()
+BEGIN
+ LOCAL c;
+ c:=PV_PICK("File",{"Save","Open…","New…","Help","Quit"});
+ CASE
+  IF c==1 THEN PV_SAVEF(); END;
+  IF c==2 THEN IF DIRTY THEN MSG:="Save first"; ELSE PV_OPENF(); END; END;
+  IF c==3 THEN IF DIRTY THEN MSG:="Save first"; ELSE PV_NEWF(); END; END;
+  IF c==4 THEN PV_HELPS(); END;
+  IF c==5 THEN PV_QUITF(); END;
+ END;
+END;
+
+// ---------------- help ----------------
+PV_HSEC(heads,tp)
+BEGIN
+ // section shown at the top of the help screen
+ LOCAL ix, c;
+ c:=1;
+ FOR ix FROM 1 TO SIZE(heads) DO
+  IF heads(ix)≤tp THEN c:=ix; END;
+ END;
+ RETURN c;
+END;
+
+PV_HELPDRAW(h,tp,heads,secn)
+BEGIN
+ LOCAL ix, y, c, mx, th, ty;
+ c:=PV_HSEC(heads,tp);
+ RECT_P(G1,0,0,319,218,C_BG);
+ RECT_P(G1,0,0,319,TOPY-2,C_BAR);
+ TEXTOUT_P("Help   1-6 or ←→ section   ↑↓ scroll   Esc close",G1,2,0,FONT,C_BART);
+ FOR ix FROM 0 TO NROWS-1 DO
+  IF tp+ix>SIZE(h) THEN BREAK; END;
+  y:=TOPY+2+ix*ROWH;
+  IF POS(heads,tp+ix) THEN
+   RECT_P(G1,0,y-1,312,y+ROWH-2,C_GUT);
+   TEXTOUT_P(STRING(POS(heads,tp+ix))+"  "+h(tp+ix),G1,4,y,FONT,C_KW);
+  ELSE
+   TEXTOUT_P(h(tp+ix),G1,4,y,FONT,C_TXT);
+  END;
+ END;
+ mx:=MAX(1,SIZE(h)-NROWS+1);
+ IF mx>1 THEN
+  RECT_P(G1,315,TOPY,319,218,C_GUT);
+  th:=MAX(10,IP(205*NROWS/SIZE(h)));
+  ty:=TOPY+IP((205-th)*(tp-1)/(mx-1));
+  RECT_P(G1,315,ty,319,ty+th-1,C_LN);
+ END;
+ PV_BAR(secn,c,#3C4878h);
+ BLIT_P(G0,G1);
+END;
+
+PV_HELPS()
+BEGIN
+ // keys: digits or Left/Right jump between sections, Up/Down line, + - page,
+ // Home / Apps top / bottom. Finger: drag or flick to scroll, tap a section below.
+ LOCAL h, tp, ix, k, done, mx;
+ LOCAL heads, secn, c, d, f, nt;
+ LOCAL sy, stp, vel, py, pt, now;
+ LOCAL off, tg, kk;
+ FULLRD:=1;
+ h:={
+ "Stuck? The On key stops any running program.",
+ "Typing",
+ " Alpha          one capital;  twice: caps lock",
+ " Shift+Alpha    small letters;  twice: lock",
+ " Alpha in lock  back to numbers",
+ " Shift          next key from the shifted row",
+ " Enter          new line, keeps indent",
+ " Backspace      delete;  Shift+Backspace: delete after",
+ " Esc            cancel Shift / letters / completion",
+ "Moving",
+ " arrows         move",
+ " Shift+←  →     line start / end",
+ " Shift+↑  ↓     page up / down",
+ " Home  Apps     first line, last line",
+ " CAS            go to line number",
+ " Plot           other end of BEGIN/END, IF/END...",
+ " Symb           find;  Num: next,  Shift+Num: previous",
+ "Inserting  (in number mode)",
+ " Toolbox        every instruction, by category",
+ " Template       IF, FOR, WHILE, CASE... blocks",
+ " Vars           names declared in this file",
+ " completions    shown in the bottom bar while typing:",
+ "                Menu or tap accepts, View: next one",
+ "Editing",
+ " Menu           actions: 1 copy line  2 cut line",
+ "                3 paste  4 undo  5 redo  6 find",
+ "                7 find next  8 go to  9 save  0 file",
+ " x t θ n        undo",
+ " View           comment / uncomment line",
+ " bottom bar     Copy ln, Paste, Undo, Redo, Find, Actions",
+ " Shift + bar    Cut ln, Comment, Go to, Save, Toolbox, Template",
+ " Esc            nothing to cancel: quit (asks to save)",
+ "Touch",
+ " tap            place the cursor;  on a number: line start",
+ " drag           scroll up/down or sideways",
+ " flick          keeps scrolling; touch or key stops it",
+ " right edge     scrollbar: drag to travel fast",
+ " long press     line menu: copy, cut, duplicate...",
+ " Toolbox        swipe sideways: tab;  up/down: page",
+ "Lists and menus",
+ " 1-9            pick that entry",
+ " 0              10th entry, or next page in long lists",
+ " ↑ ↓  Enter     move, pick",
+ " ← →            previous / next page",
+ " Toolbox        ← → tab,  Alpha + letters: search",
+ " Esc            close"};
+ secn:={"1 Type","2 Move","3 Insert","4 Edit","5 Touch","6 Lists"};
+ heads:={};
+ FOR ix FROM 2 TO SIZE(h) DO
+  IF LEFT(h(ix),1)≠" " THEN heads:=CONCAT(heads,{ix}); END;
+ END;
+ mx:=MAX(1,SIZE(h)-NROWS+1); tp:=1; done:=0;
+ REPEAT
+  PV_HELPDRAW(h,tp,heads,secn);
+  k:=WAIT(-1);
+  IF TYPE(k)==6 THEN
+   IF TYPE(k(1))==6 THEN k:=k(1); END;
+   IF SIZE(k)≥3 THEN
+    IF k(1)==0 AND k(3)<219 THEN
+     // follow the finger, then glide after a flick
+     sy:=k(3); stp:=tp; vel:=0; py:=sy; pt:=TICKS;
+     REPEAT
+      f:=PV_FINGER(MOUSE());
+      IF SIZE(f)≥2 THEN
+       IF f(2)≠py THEN
+        now:=TICKS;
+        IF now>pt THEN vel:=0.5*vel+0.5*(py-f(2))/(now-pt); END;
+        py:=f(2); pt:=now;
+       END;
+       nt:=MAX(1,MIN(mx,stp+IP((sy-f(2))/ROWH)));
+       IF nt≠tp THEN tp:=nt; PV_HELPDRAW(h,tp,heads,secn); END;
+      END;
+     UNTIL SIZE(f)<2;
+     IF TICKS-pt<100 AND ABS(vel)>0.3 THEN
+      off:=(tp-stp)*ROWH; tg:=TICKS; kk:=-1;
+      REPEAT
+       now:=TICKS;
+       IF now>tg THEN off:=off+vel*(now-tg); vel:=vel*0.95^((now-tg)/16); tg:=now; END;
+       nt:=MAX(1,MIN(mx,stp+IP(off/ROWH)));
+       IF nt≠tp THEN tp:=nt; PV_HELPDRAW(h,tp,heads,secn); END;
+       IF nt==1 OR nt==mx THEN vel:=0; END;
+       f:=PV_FINGER(MOUSE());
+       kk:=GETKEY();
+      UNTIL ABS(vel)<0.05 OR SIZE(f)≥2 OR kk≠-1;
+      IF kk==4 OR kk==3 THEN done:=1; END;
+     END;
+    END;
+    IF k(1)==3 AND k(3)≥219 THEN
+     d:=MIN(6,IP(k(2)/53)+1);
+     IF d≤SIZE(heads) THEN tp:=MIN(mx,heads(d)); END;
+    END;
+   END;
+  ELSE
+   c:=PV_HSEC(heads,tp);
+   d:=POS(DIGITK,k);
+   IF d≥1 AND d≤SIZE(heads) THEN tp:=MIN(mx,heads(d)); END;
+   CASE
+    IF k==2 THEN tp:=MAX(1,tp-1); END;
+    IF k==12 THEN tp:=MIN(mx,tp+1); END;
+    IF k==45 THEN tp:=MAX(1,tp-NROWS+1); END;
+    IF k==50 THEN tp:=MIN(mx,tp+NROWS-1); END;
+    IF k==7 THEN
+     IF heads(c)<tp THEN tp:=heads(c); ELSE tp:=IFTE(c>1,heads(MAX(1,c-1)),1); END;
+    END;
+    IF k==8 THEN IF c<SIZE(heads) THEN tp:=MIN(mx,heads(c+1)); END; END;
+    IF k==5 THEN tp:=1; END;
+    IF k==0 THEN tp:=mx; END;
+    IF k==4 OR k==3 OR k==30 THEN done:=1; END;
+   END;
+  END;
+ UNTIL done;
+END;
+
+// ---------------- touch ----------------
+PV_FINGER(mm)
+BEGIN
+ // first finger of MOUSE(): {x,y,...}, or {} when nothing touches the screen
+ IF TYPE(mm)≠6 THEN RETURN {}; END;
+ IF SIZE(mm)==0 THEN RETURN {}; END;
+ IF TYPE(mm(1))≠6 THEN RETURN mm; END;
+ RETURN mm(1);
+END;
+
+PV_PLACE(x,y)
+BEGIN
+ // put the cursor at a screen position (binary search over the line)
+ LOCAL li, s, lo, hi, md;
+ li:=MIN(SIZE(BUF),TOPL+IP((y-TOPY)/ROWH));
+ CY:=MAX(1,li); s:=BUF(CY);
+ IF x<GW THEN
+  CX:=PV_INDENT(s);
+ ELSE
+  lo:=LEFT0; hi:=DIM(s);
+  WHILE lo<hi DO
+   md:=CEILING((lo+hi)/2);
+   IF GW+2+PV_MEAS(PV_SEG(s,LEFT0+1,md-LEFT0))≤x+3 THEN lo:=md; ELSE hi:=md-1; END;
+  END;
+  CX:=lo;
+ END;
+ SUG:={}; TYPING:=0; FREEVIEW:=0;
+END;
+
+PV_GLIDE(vstart,ostart)
+BEGIN
+ // keep scrolling after a flick, slowing down; a touch or a key stops it
+ LOCAL tp, now, k, f, nt, mx;
+ LOCAL vel, off;
+ vel:=vstart; off:=ostart; tp:=TICKS; mx:=MAX(1,SIZE(BUF)-NROWS+1); k:=-1;
+ REPEAT
+  now:=TICKS;
+  IF now>tp THEN
+   off:=off+vel*(now-tp); vel:=vel*0.95^((now-tp)/16); tp:=now;
+  END;
+  nt:=MAX(1,MIN(DRAGTOP+IP(off/ROWH),mx));
+  IF nt≠TOPL THEN TOPL:=nt; PV_DRW(); END;
+  IF (nt==1 AND vel<0) OR (nt==mx AND vel>0) THEN vel:=0; END;
+  f:=PV_FINGER(MOUSE());
+  k:=GETKEY();
+ UNTIL ABS(vel)<0.05 OR SIZE(f)≥2 OR k≠-1;
+ IF k≠-1 THEN PV_KEY(k); END;
+END;
+
+PV_CTXMENU()
+BEGIN
+ // long press on a line
+ LOCAL c, ind;
+ c:=PV_PICK("Line "+STRING(CY),{"Copy line","Cut line","Paste","Duplicate line","Delete line","Comment / uncomment","New line above","Toolbox","Template"});
+ CASE
+  IF c==1 THEN PV_COPYL(); END;
+  IF c==2 THEN PV_CUTL(); END;
+  IF c==3 THEN PV_PASTEL(); END;
+  IF c==4 THEN PV_SNAP(); PV_INSL(CY,PV_CUR()); CY:=CY+1; END;
+  IF c==5 THEN PV_SNAP(); PV_DELL(CY); PV_CLAMP(); END;
+  IF c==6 THEN PV_TOGGLECOM(); END;
+  IF c==7 THEN PV_SNAP(); ind:=PV_INDENT(PV_CUR()); PV_INSL(CY-1,PV_SPACES(ind)); CX:=ind; END;
+  IF c==8 THEN PV_TOOLBOX(); END;
+  IF c==9 THEN PV_TEMPLATES(); END;
+ END;
+END;
+
+PV_TAP(m)
+BEGIN
+ // finger: drag up/down or sideways to scroll, flick to glide, drag the right
+ // edge to travel fast, long press for the line menu, tap to place the cursor
+ LOCAL x, y, ix, t, f, nt;
+ LOCAL tstart, axis, vel, py, pt, hold;
+ LOCAL now, dleft, mx;
+ IF TYPE(m(1))==6 THEN m:=m(1); END;
+ IF SIZE(m)<3 THEN RETURN; END;
+ t:=m(1); x:=m(2); y:=m(3);
+ IF t==0 THEN
+  DRAGGED:=0;
+  IF y≥219 THEN BARHI:=MIN(6,IP(x/53)+1); RETURN; END;
+  IF y<TOPY THEN RETURN; END;
+  mx:=MAX(1,SIZE(BUF)-NROWS+1);
+  // scrollbar
+  IF x≥305 AND SIZE(BUF)>NROWS THEN
+   DRAGGED:=1; FREEVIEW:=1;
+   REPEAT
+    f:=PV_FINGER(MOUSE());
+    IF SIZE(f)≥2 THEN
+     nt:=1+ROUND(MAX(0,MIN(1,(f(2)-TOPY)/(NROWS*ROWH)))*(mx-1),0);
+     IF nt≠TOPL THEN TOPL:=nt; PV_DRW(); END;
+    END;
+   UNTIL SIZE(f)<2;
+   RETURN;
+  END;
+  DRAGY:=y; DRAGX:=x; DRAGTOP:=TOPL; dleft:=LEFT0;
+  tstart:=TICKS; axis:=0; vel:=0; py:=y; pt:=TICKS; hold:=0;
+  REPEAT
+   f:=PV_FINGER(MOUSE());
+   IF SIZE(f)≥2 THEN
+    // decide the direction once the finger has moved a little
+    IF axis==0 AND NOT hold AND MAX(ABS(f(1)-DRAGX),ABS(f(2)-DRAGY))>6 THEN
+     axis:=IFTE(ABS(f(1)-DRAGX)>ABS(f(2)-DRAGY),1,2); DRAGGED:=1; FREEVIEW:=1;
+    END;
+    IF axis==0 AND NOT hold AND TICKS-tstart>600 THEN
+     // long press: show where, open the menu when the finger is lifted
+     hold:=1; DRAGGED:=1; PV_PLACE(x,y); PV_DRW();
+    END;
+    IF axis==2 THEN
+     IF f(2)≠py THEN
+      now:=TICKS;
+      IF now>pt THEN vel:=0.5*vel+0.5*(py-f(2))/(now-pt); END;
+      py:=f(2); pt:=now;
+     END;
+     nt:=MAX(1,MIN(DRAGTOP+IP((DRAGY-f(2))/ROWH),mx));
+     IF nt≠TOPL THEN TOPL:=nt; PV_DRW(); END;
+    END;
+    IF axis==1 THEN
+     nt:=MAX(0,dleft+IP((DRAGX-f(1))/6));
+     IF nt≠LEFT0 THEN LEFT0:=nt; PV_DRW(); END;
+    END;
+   END;
+  UNTIL SIZE(f)<2 OR TICKS-tstart>60000;
+  DRAGY:=-1;
+  IF hold THEN PV_CTXMENU(); RETURN; END;
+  IF axis==2 AND TICKS-pt<100 AND ABS(vel)>0.3 THEN PV_GLIDE(vel,(TOPL-DRAGTOP)*ROWH); END;
+  RETURN;
+ END;
+ // touch moves queued during the drag: already handled
+ IF t==1 THEN RETURN; END;
+ IF t==2 THEN BARHI:=0; RETURN; END;
+ IF t≠3 THEN RETURN; END;
+ BARHI:=0;
+ // a drag, long press or flick is not a tap
+ IF DRAGGED THEN DRAGGED:=0; RETURN; END;
+ IF y≥219 THEN
+  ix:=MIN(6,IP(x/53)+1);
+  IF SIZE(SUG) THEN PV_ACCEPT(ix); RETURN; END;
+  IF SHF THEN
+   SHF:=0;
+   CASE
+    IF ix==1 THEN PV_CUTL(); END;
+    IF ix==2 THEN PV_TOGGLECOM(); END;
+    IF ix==3 THEN PV_GOTO(); END;
+    IF ix==4 THEN PV_SAVEF(); END;
+    IF ix==5 THEN PV_TOOLBOX(); END;
+    IF ix==6 THEN PV_TEMPLATES(); END;
+   END;
+   RETURN;
+  END;
+  CASE
+   IF ix==1 THEN PV_COPYL(); END;
+   IF ix==2 THEN PV_PASTEL(); END;
+   IF ix==3 THEN PV_UNDO1(); END;
+   IF ix==4 THEN PV_REDO1(); END;
+   IF ix==5 THEN PV_FIND1(0); END;
+   IF ix==6 THEN PV_ACTIONS(); END;
+  END;
+  RETURN;
+ END;
+ IF y≥TOPY THEN PV_PLACE(x,y); END;
+END;
+
+// ---------------- main ----------------
+EXPORT PLEDIT()
+BEGIN
+ LOCAL k, ix, items;
+ DIMGROB_P(G1,320,240);
+ DIMGROB_P(G9,320,20);
+ DIMGROB_P(G8,320,240);
+ FULLRD:=1;
+ // function names for highlighting and completion, from the catalog
+ FNS:={};
+ FOR ix FROM 2 TO SIZE(CAT) DO
+  items:=CAT(ix,2);
+  FOR k FROM 1 TO SIZE(items) DO
+   FNS:=CONCAT(FNS,{PV_ITEMNAME(items(k))});
+  END;
+ END;
+ QUIT:=0; SHF:=0; AL:=0; SUG:={}; MSG:="";
+ IF NOT PV_OPENF() THEN RETURN; END;
+ WHILE NOT QUIT DO
+  PV_DRW();
+  k:=WAIT(-1);
+  MSG:="";
+  IF TYPE(k)==6 THEN PV_TAP(k); ELSE PV_KEY(k); END;
+ END;
+END;
