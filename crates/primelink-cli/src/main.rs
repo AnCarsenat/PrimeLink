@@ -64,6 +64,9 @@ enum Cmd {
         /// confirmation)
         #[arg(long)]
         no_verify: bool,
+        /// Send to every connected calculator (the kit's "Send to class", over USB)
+        #[arg(long)]
+        all: bool,
     },
     /// Receive everything into a folder (Programs/, Notes/, Apps/, Variables/, System/)
     Backup {
@@ -242,28 +245,49 @@ fn run(cli: Cli) -> Result<()> {
                 println!("saved {}", f.save(&output)?.display());
             }
         }
-        Cmd::Push { files, no_verify } => {
+        Cmd::Push { files, no_verify, all } => {
             if files.is_empty() {
                 bail!("no files given");
             }
-            let mut calc = open(cli.timeout.max(15), cli.fake)?;
             let loaded = files.iter().map(|p| PrimeFile::load(p)).collect::<Result<Vec<_>, _>>()?;
-            for f in &loaded {
-                calc.push(f).with_context(|| format!("sending {}", f.disk_name()))?;
-                println!("sent {} ({}, {} bytes)", f.disk_name(), f.kind.label(), f.data.len());
-            }
-            if !no_verify {
-                // One read-back for all files (about a second).
-                let on_calc = calc.backup(|_| {})?;
-                for f in &loaded {
-                    let found = on_calc.iter().find(|g| g.name == f.name && g.kind == f.kind);
-                    match found {
-                        Some(g) if g.same_content(f) => {}
-                        Some(_) => bail!("{} arrived with different content", f.disk_name()),
-                        None => bail!("{} was not found on the calculator after sending", f.disk_name()),
-                    }
+            // Either the first calculator, or every connected one (`--all`).
+            let targets: Vec<Option<primelink_core::DeviceInfo>> = if all && !cli.fake {
+                let devs = Calculator::find()?;
+                if devs.is_empty() {
+                    bail!(primelink_core::Error::NotFound);
                 }
-                println!("verified on the calculator");
+                devs.into_iter().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            let n = targets.len();
+            for (i, target) in targets.iter().enumerate() {
+                let mut calc = match target {
+                    Some(d) => {
+                        println!("calculator {}/{n}: {}", i + 1, d.path);
+                        let mut c = Calculator::open(d)?;
+                        c.timeout = std::time::Duration::from_secs(cli.timeout.max(15));
+                        c
+                    }
+                    None => open(cli.timeout.max(15), cli.fake)?,
+                };
+                for f in &loaded {
+                    calc.push(f).with_context(|| format!("sending {}", f.disk_name()))?;
+                    println!("sent {} ({}, {} bytes)", f.disk_name(), f.kind.label(), f.data.len());
+                }
+                if !no_verify {
+                    // One read-back for all files (about a second).
+                    let on_calc = calc.backup(|_| {})?;
+                    for f in &loaded {
+                        let found = on_calc.iter().find(|g| g.name == f.name && g.kind == f.kind);
+                        match found {
+                            Some(g) if g.same_content(f) => {}
+                            Some(_) => bail!("{} arrived with different content", f.disk_name()),
+                            None => bail!("{} was not found on the calculator after sending", f.disk_name()),
+                        }
+                    }
+                    println!("verified on the calculator");
+                }
             }
         }
         Cmd::Backup { output } => {

@@ -1,4 +1,5 @@
 mod community;
+mod content;
 mod highlight;
 mod logging;
 mod tools;
@@ -50,8 +51,11 @@ fn main() -> eframe::Result<()> {
 struct Editor {
     file: PrimeFile,
     text: String,
+    /// Text as last sent (calculator object) or saved (local file).
     original: String,
     is_new: bool,
+    /// Set when editing a file on this computer (Computer pane) instead of the calculator.
+    local: Option<PathBuf>,
 }
 
 impl Editor {
@@ -106,6 +110,9 @@ struct App {
     tools: tools::Tools,
     community: community::Community,
     show_community: bool,
+    content: content::Content,
+    /// Left panel shows the computer's working folder instead of the calculator.
+    show_computer: bool,
     shot_format: ScreenshotFormat,
     /// Folder view (Linux): mountpoint while the calculator is shown as a folder.
     mounted: Option<PathBuf>,
@@ -123,6 +130,7 @@ impl App {
         worker::spawn(req_rx, ev_tx, move || ctx.request_repaint());
 
         let saved = cc.storage.and_then(|s| s.get_string("theme"));
+        let content_folder = cc.storage.and_then(|s| s.get_string("content_folder")).map(PathBuf::from);
         let theme = std::env::var("PRIMELINK_THEME")
             .ok()
             .or(saved)
@@ -162,6 +170,8 @@ impl App {
             tools: tools::Tools::default(),
             community: community::Community::default(),
             show_community: false,
+            content: content::Content::new(content_folder),
+            show_computer: false,
             shot_format: ScreenshotFormat::default(),
             mounted: None,
             devices: Vec::new(),
@@ -253,11 +263,14 @@ impl App {
                         .filter(|e| e.file.name == f.name && e.file.kind == f.kind)
                     {
                         // Only clear "unsaved" if the text was not edited again while sending.
-                        if naming::decode_text(&f.data).as_deref() == Some(e.text.as_str()) {
+                        // A local file stays "unsaved" until saved to disk.
+                        if e.local.is_none() && naming::decode_text(&f.data).as_deref() == Some(e.text.as_str()) {
                             e.original = e.text.clone();
                         }
-                        e.is_new = false;
-                        e.file = f.clone();
+                        if e.local.is_none() {
+                            e.is_new = false;
+                            e.file = f.clone();
+                        }
                     }
                     match self
                         .files
@@ -335,7 +348,38 @@ impl App {
                 original: text.clone(),
                 text,
                 is_new: false,
+                local: None,
             });
+    }
+
+    /// Open a file from the Computer pane.
+    fn open_local(&mut self, path: PathBuf, f: PrimeFile) {
+        if self.dirty() {
+            self.toast("Send or revert the open file first", true);
+            return;
+        }
+        let Some(text) = f.kind.is_text().then(|| naming::decode_text(&f.data)).flatten() else {
+            self.toast(format!("{} is not text; use right-click → Send", f.disk_name()), false);
+            return;
+        };
+        self.show_community = false;
+        self.selected = Some((f.name.clone(), f.kind));
+        self.editor = Some(Editor { file: f, original: text.clone(), text, is_new: false, local: Some(path) });
+    }
+
+    /// Save the local file being edited.
+    fn save_local(&mut self) {
+        let Some(ed) = &mut self.editor else { return };
+        let Some(path) = ed.local.clone() else { return };
+        match content::save_text(&path, &ed.text) {
+            Ok(()) => {
+                ed.original = ed.text.clone();
+                log::info!("saved {}", path.display());
+                self.toast(format!("Saved {}", path.display()), false);
+                self.content.rescan();
+            }
+            Err(e) => self.toast(format!("{}: {e}", path.display()), true),
+        }
     }
 
     fn close_file(&mut self) {
@@ -354,12 +398,13 @@ impl App {
             original: String::new(),
             text,
             is_new: true,
+            local: None,
         });
     }
 
     fn send_editor(&mut self) {
         let Some(ed) = &self.editor else { return };
-        if !ed.dirty() || self.busy || self.device.is_none() {
+        if (!ed.dirty() && ed.local.is_none()) || self.busy || self.device.is_none() {
             return;
         }
         let f = PrimeFile::from_text(ed.file.name.clone(), ed.file.kind, &ed.text);
@@ -402,7 +447,11 @@ impl App {
             )
         });
         if send {
-            self.send_editor();
+            if self.editor.as_ref().is_some_and(|e| e.local.is_some()) {
+                self.save_local();
+            } else {
+                self.send_editor();
+            }
         }
         if filter {
             self.focus_filter = true;
@@ -869,24 +918,34 @@ impl App {
                     .strong(),
             );
             let meta = match &self.editor {
+                Some(Editor { local: Some(_), .. }) => format!("{} · on this computer", f.kind.label()),
                 Some(e) if e.is_new => {
                     format!("{} · new, not on the calculator yet", f.kind.label())
                 }
                 _ => format!("{} · {}", f.kind.label(), human_size(f.data.len())),
             };
-            ui.weak(meta);
+            let local_path = self.editor.as_ref().and_then(|e| e.local.as_ref()).map(|p| p.display().to_string());
+            let r = ui.weak(meta);
+            if let Some(p) = local_path {
+                r.on_hover_text(p);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = ui
                     .button("✕")
                     .on_hover_text(format!("Close ({close_hint})"))
                     .clicked();
+                let is_local = self.editor.as_ref().is_some_and(|e| e.local.is_some());
                 save = ui
-                    .button(if compact {
-                        "💾"
-                    } else {
-                        "💾 Save to computer…"
+                    .button(match (compact, is_local) {
+                        (true, _) => "💾",
+                        (false, true) => "💾 Save",
+                        (false, false) => "💾 Save to computer…",
                     })
-                    .on_hover_text("Save to computer")
+                    .on_hover_text(if is_local {
+                        format!("Save the file ({send_hint})")
+                    } else {
+                        "Save to computer".to_string()
+                    })
                     .clicked();
                 if let Some(ed) = &mut self.editor {
                     let dirty = ed.dirty();
@@ -910,13 +969,16 @@ impl App {
                     if dirty && connected {
                         button = button.fill(ui.visuals().selection.bg_fill);
                     }
-                    let hint = if connected {
+                    let hint = if connected && ed.local.is_some() {
+                        "Send to calculator".to_string()
+                    } else if connected {
                         format!("Send to calculator ({send_hint})")
                     } else {
                         "Connect the calculator to send".to_string()
                     };
+                    let sendable = dirty || ed.local.is_some();
                     send = ui
-                        .add_enabled(dirty && !self.busy && connected, button)
+                        .add_enabled(sendable && !self.busy && connected, button)
                         .on_hover_text(hint)
                         .clicked()
                         || send;
@@ -978,7 +1040,9 @@ impl App {
         if send {
             self.send_editor();
         }
-        if save {
+        if save && self.editor.as_ref().is_some_and(|e| e.local.is_some()) {
+            self.save_local();
+        } else if save {
             let current = match &self.editor {
                 Some(ed) => PrimeFile::from_text(ed.file.name.clone(), ed.file.kind, &ed.text),
                 None => f,
@@ -1295,7 +1359,27 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(260.0)
             .min_size(200.0)
-            .show(root, |ui| self.browser(ui));
+            .show(root, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.show_computer, false, "Calculator");
+                    ui.selectable_value(&mut self.show_computer, true, "💻 Computer")
+                        .on_hover_text("Your working folder of calculator files");
+                });
+                if self.show_computer {
+                    let can_send = self.device.is_some() && !self.busy && self.mounted.is_none();
+                    let several = self.devices.len() > 1;
+                    for a in self.content.ui(ui, can_send, several) {
+                        match a {
+                            content::Action::Open(p, f) => self.open_local(p, f),
+                            content::Action::Send(v) => self.request(Request::PushObjects(v)),
+                            content::Action::SendAll(v) => self.request(Request::PushToAll(v)),
+                            content::Action::Toast(t, e) => self.toast(t, e),
+                        }
+                    }
+                } else {
+                    self.browser(ui);
+                }
+            });
         egui::CentralPanel::default().show(root, |ui| {
             if self.show_community {
                 let can_send = connected && !self.busy && self.mounted.is_none();
@@ -1336,6 +1420,9 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(f) = &self.content.folder {
+            storage.set_string("content_folder", f.display().to_string());
+        }
         // A PRIMELINK_THEME override (testing) is not the user's choice: don't remember it.
         if std::env::var_os("PRIMELINK_THEME").is_some() {
             return;
@@ -1572,6 +1659,15 @@ impl Snapshot {
                 Some("tools-message") => app.tools.show_tab(tools::Tab::Message),
                 Some("tools-log") => app.tools.show_tab(tools::Tab::Log),
                 Some("clone") => app.clone_confirm = app.devices.get(1).cloned(),
+                Some("computer") => {
+                    app.show_computer = true;
+                    if let Some(d) = std::env::var_os("PRIMELINK_UI_FOLDER") {
+                        app.content = content::Content::new(Some(PathBuf::from(d)));
+                    }
+                    if let Some(e) = app.content.first_text_entry() {
+                        app.open_local(e.0, e.1);
+                    }
+                }
                 Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
                 Some("community") => app.show_community = true,
                 _ => {}

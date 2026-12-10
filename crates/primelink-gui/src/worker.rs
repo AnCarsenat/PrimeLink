@@ -29,6 +29,8 @@ pub enum Request {
     Raw { bytes: Vec<u8>, fixed: Option<usize> },
     /// Copy everything from the current calculator to another connected one, then check it.
     CloneTo(DeviceInfo),
+    /// Send objects to every connected calculator (the kit's "Send to class", over USB).
+    PushToAll(Vec<PrimeFile>),
     /// Show the calculator as a folder (Linux). The worker hands the device to the mount.
     #[cfg(target_os = "linux")]
     Mount(PathBuf),
@@ -183,6 +185,16 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                 send(Event::Error("no calculator connected".into()));
                 continue;
             };
+            if let Request::PushToAll(files) = req {
+                send(Event::Busy(true));
+                let others: Vec<DeviceInfo> = devices.iter().filter(|d| d.path != cur.path).cloned().collect();
+                if let Err(e) = push_to_all(c, &others, &files, fake, &send) {
+                    log::error!("{e}");
+                    send(Event::Error(e.to_string()));
+                }
+                send(Event::Busy(false));
+                continue;
+            }
             if let Request::CloneTo(target) = req {
                 send(Event::Busy(true));
                 if let Err(e) = clone_to(c, &cur.path, &target, fake, &send) {
@@ -294,6 +306,7 @@ fn describe(r: &Request) -> String {
         #[cfg(target_os = "linux")]
         Request::Mount(d) => format!("mount {}", d.display()),
         Request::CloneTo(d) => format!("clone to {}", d.path),
+        Request::PushToAll(v) => format!("send {} object(s) to all calculators", v.len()),
         #[cfg(target_os = "linux")]
         Request::Unmount => "unmount".into(),
     }
@@ -331,6 +344,32 @@ fn push_all(c: &mut Calculator, files: &[PrimeFile], send: &dyn Fn(Event)) -> pr
         send(Event::Sent(f.clone()));
     }
     verify(c, files, send)
+}
+
+/// Send to the current calculator, then to each other one; every one is checked. Stops at
+/// the first failure, saying which calculators already got the files.
+fn push_to_all(c: &mut Calculator, others: &[DeviceInfo], files: &[PrimeFile], fake: bool, send: &dyn Fn(Event)) -> primelink_core::Result<()> {
+    let total = others.len() + 1;
+    push_all(c, files, send).map_err(|e| primelink_core::Error::File(format!("calculator 1 of {total}: {e}")))?;
+    for (i, d) in others.iter().enumerate() {
+        log::info!("send to all: {} ({}/{total})", d.path, i + 2);
+        let mut other = if fake {
+            Calculator::with_transport(Box::new(primelink_core::fake::FakeCalc::empty()))
+        } else {
+            Calculator::open(d)?
+        };
+        other.timeout = Duration::from_secs(15);
+        push_all(&mut other, files, send).map_err(|e| {
+            primelink_core::Error::File(format!("calculator {} of {total} ({}): {e}; the first {} got the files", i + 2, d.path, i + 1))
+        })?;
+    }
+    send(Event::Done(format!(
+        "Sent {} to {} calculator{}, checked on each",
+        plural(files.len(), "object"),
+        total,
+        if total == 1 { "" } else { "s" }
+    )));
+    Ok(())
 }
 
 /// Read everything from `c`, send it all to `target`, and check it there.
@@ -439,7 +478,7 @@ fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_c
         }
         #[cfg(target_os = "linux")]
         Request::Mount(_) | Request::Unmount => unreachable!("handled by the worker loop"),
-        Request::CloneTo(_) => unreachable!("handled by the worker loop"),
+        Request::CloneTo(_) | Request::PushToAll(_) => unreachable!("handled by the worker loop"),
     }
     Ok(())
 }
@@ -519,6 +558,11 @@ mod tests {
         std::fs::write(&bad, "x").unwrap();
         let ev = run(&req_tx, &ev_rx, Request::Push(vec![bad]));
         assert!(error(&ev).is_some());
+
+        // Send to every calculator (both fakes).
+        let p = PrimeFile::from_text("CLASS", primelink_core::FileType::Program, "EXPORT CLASS()\nBEGIN\nEND;");
+        let ev = run(&req_tx, &ev_rx, Request::PushToAll(vec![p]));
+        assert!(done(&ev).is_some_and(|d| d.contains("to 2 calculators")), "{:?}", error(&ev));
 
         // Clone everything to the second (empty) fake calculator, checked there.
         let ev = run(&req_tx, &ev_rx, Request::CloneTo(devices[1].clone()));

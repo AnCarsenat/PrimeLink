@@ -29,8 +29,8 @@ from the official kit · ⛔ needs the HP Wireless Kit hardware (out of scope fo
 | Drag and drop calculator → computer | 🟡 | Save to computer, backup, folder mount; no drag out of the GUI |
 | Drag a whole calculator to the desktop (folder of everything) | ✅ | = Backup |
 | Delete object / clear built-in object / reset app | ❓ | |
-| Send to class | ⛔ / ❌ | to all USB-connected calculators would be possible |
-| Content pane (working folder on the computer) | ❌ | |
+| Send to class | 🟡 | over USB: "Send to all calculators" (Computer pane right-click, CLI `push --all`), each checked; wireless class ⛔ |
+| Content pane (working folder on the computer) | ✅ | Computer tab: working folder (remembered), open/edit/save `.ppl`/`.txt`, send |
 
 ## Editors
 
