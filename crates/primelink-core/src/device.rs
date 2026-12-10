@@ -81,6 +81,9 @@ impl Calculator {
         let dev = api.open_path(&path).map_err(|e| Error::Open(e.to_string()))?;
         let mut calc = Self::with_transport(Box::new(HidTransport::new(dev, info.pid)));
         calc._lock = Some(lock);
+        // A previous program may have stopped reading in the middle of a reply (e.g. a full
+        // read): the calculator delivers the rest to whoever opens it next. Discard it first.
+        calc.stale = true;
         Ok(calc)
     }
 
@@ -112,12 +115,15 @@ impl Calculator {
 
     /// Discard reports left over from an interrupted reply.
     fn drain(&mut self) -> Result<()> {
+        // The calculator sends a full read at about one object every 100 ms, so "quiet" must be
+        // longer than that gap, or a cut-off stream would leak into the next reply.
+        let start = std::time::Instant::now();
         let mut n = 0;
-        while n < 100_000 && self.t.read_report(Duration::from_millis(50))?.is_some() {
+        while start.elapsed() < Duration::from_secs(15) && self.t.read_report(Duration::from_millis(300))?.is_some() {
             n += 1;
         }
         if n > 0 {
-            log::debug!("drained {n} stale reports");
+            log::info!("discarded {n} leftover reports from an earlier, interrupted exchange");
         }
         self.stale = false;
         Ok(())

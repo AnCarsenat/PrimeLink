@@ -187,22 +187,24 @@ pub fn classify(files: &[ArchiveFile]) -> Vec<Candidate> {
         }
     }
 
-    // A kit export next to its own source (common on hpcalc.org): keep the readable source,
-    // named like the export (the author's spelling of the program name).
-    let kit: Vec<(usize, String)> = out
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.kind == CandidateKind::KitProgram)
-        .map(|(i, c)| (i, c.name.clone()))
-        .collect();
+    // A kit export next to its own source (common on hpcalc.org): offer the program once,
+    // preferring the author's source file, named like the export (the author's spelling).
+    let is_kit = |c: &Candidate| c.path.to_ascii_lowercase().ends_with(".hpprgm");
     let mut drop = Vec::new();
-    for (ki, kname) in kit {
-        if let Some(src) = out.iter_mut().find(|c| c.kind == CandidateKind::Program && c.name.eq_ignore_ascii_case(&kname)) {
-            src.name = kname.clone();
-            for f in &mut src.files {
+    for k in 0..out.len() {
+        if !is_kit(&out[k]) || !matches!(out[k].kind, CandidateKind::KitProgram | CandidateKind::Program) {
+            continue;
+        }
+        let kname = out[k].name.clone();
+        let src = (0..out.len()).find(|&o| {
+            o != k && !is_kit(&out[o]) && out[o].kind == CandidateKind::Program && out[o].name.eq_ignore_ascii_case(&kname)
+        });
+        if let Some(o) = src {
+            out[o].name = kname.clone();
+            for f in &mut out[o].files {
                 f.name = kname.clone();
             }
-            drop.push(ki);
+            drop.push(k);
         }
     }
     for i in drop.into_iter().rev() {
@@ -399,6 +401,21 @@ mod tests {
         let c = classify(&[file("GAME.hpprgm", &f)]);
         assert_eq!((c[0].kind, c[0].reviewable, c[0].blocked.is_none()), (CandidateKind::Program, true, true));
         assert_eq!(c[0].files[0].text().unwrap(), src);
+    }
+
+    #[test]
+    fn kit_export_with_extractable_source_and_txt_is_offered_once() {
+        // Like hpcalc.org's CodeEditor: CodeEditor.hpprgm (source inside) + CodeEditor.txt.
+        let src = "EXPORT CodeEditor()\nBEGIN\nEND;";
+        let mut body: Vec<u8> = src.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        body.extend([0, 0]);
+        let mut kit = vec![0x7c, 0x61, 0x8a, 0xb2, 0xfe, 0xff, 0xff, 0xff];
+        kit.extend((body.len() as u32).to_le_bytes());
+        kit.extend([0x9b, 0x00, 0xc0, 0x00]);
+        kit.extend(&body);
+        let c = classify(&[file("CodeEditor.hpprgm", &kit), file("codeeditor.txt", &utf16(src))]);
+        assert_eq!(c.len(), 1, "{:?}", c.iter().map(|c| &c.path).collect::<Vec<_>>());
+        assert_eq!((c[0].name.as_str(), c[0].path.as_str()), ("CodeEditor", "codeeditor.txt"));
     }
 
     #[test]
