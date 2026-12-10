@@ -10,10 +10,10 @@ from the official kit · ⛔ needs the HP Wireless Kit hardware (out of scope fo
 
 | Kit feature | PrimeLink | Notes |
 |---|---|---|
-| Get screen capture (copy / save) | ✅ | GUI: Save PNG, 4 formats; copy to clipboard ❌ |
+| Get screen capture (copy / save) | ✅ | GUI: Save PNG, Copy to clipboard, 4 formats |
 | Backup | 🟡 | PrimeLink writes a folder tree; the kit writes a **zip**. Zip import/export ❌ |
 | Restore | 🟡 | from a PrimeLink folder; from a kit zip ❌. The kit restores *everything*; PrimeLink sends the files (settings objects included), effect on a full restore unverified |
-| Clone from here / to here | ❌ | = backup one calculator + restore to another; needs multi-calculator selection in the GUI |
+| Clone from here / to here | ✅ | GUI: Backup → Clone to another calculator; CLI: `primelink clone --to`. Tested with simulated calculators only |
 | Properties (software version and date) | 🟡 | version string shown; date and meaning of the other info fields ❓ |
 | Refresh | ✅ | |
 | Rename calculator | ❓ | name is in the info reply; how the kit sets it ❓ |
@@ -42,7 +42,7 @@ from the official kit · ⛔ needs the HP Wireless Kit hardware (out of scope fo
 | Complex variables Z0-Z9 | ❓ | |
 | Lists L0-L9 | ❌ | object format to decode from samples (no kit needed) |
 | Matrices M0-M9 | ❌ | same |
-| App content (files, icon, background) | ❌ | `.hpapp` format to decode |
+| App content (files, icon, background) | 🟡 | apps send as one object (app + note + program source), confirmed on a G2; extra files (Python, icon) ❓ |
 | Exam-mode configurations | ❓ | type `0B` objects (e.g. `Custom Mode`); format ❓ |
 
 ## Software update

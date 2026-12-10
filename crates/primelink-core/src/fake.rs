@@ -42,6 +42,11 @@ impl FakeCalc {
         Self { files, incoming: Vec::new(), outgoing: VecDeque::new(), report_size: crate::transport::REPORT_SIZE }
     }
 
+    /// A fake calculator holding nothing (e.g. a clone target).
+    pub fn empty() -> Self {
+        Self { files: Vec::new(), ..Self::new() }
+    }
+
     /// Simulate a G2 (1024-byte reports) or any other report size.
     pub fn with_report_size(mut self, size: usize) -> Self {
         self.report_size = size;

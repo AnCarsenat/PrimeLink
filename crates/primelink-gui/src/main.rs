@@ -109,6 +109,10 @@ struct App {
     shot_format: ScreenshotFormat,
     /// Folder view (Linux): mountpoint while the calculator is shown as a folder.
     mounted: Option<PathBuf>,
+    /// All calculators plugged in.
+    devices: Vec<DeviceInfo>,
+    /// Clone target waiting for confirmation.
+    clone_confirm: Option<DeviceInfo>,
 }
 
 impl App {
@@ -160,6 +164,8 @@ impl App {
             show_community: false,
             shot_format: ScreenshotFormat::default(),
             mounted: None,
+            devices: Vec::new(),
+            clone_confirm: None,
         }
     }
 
@@ -217,6 +223,7 @@ impl App {
                     self.toast("Calculator disconnected", false);
                 }
                 Event::Info(s) => self.info = s,
+                Event::Devices(d) => self.devices = d,
                 Event::Screenshot(png) => {
                     match image::load_from_memory(&png) {
                         Ok(img) => {
@@ -475,9 +482,17 @@ impl App {
                             self.request(Request::Restore(dir));
                         }
                     }
+                    let current = self.device.as_ref().map(|d| d.path.clone());
+                    let others: Vec<DeviceInfo> =
+                        self.devices.iter().filter(|d| Some(&d.path) != current.as_ref()).cloned().collect();
+                    let r = ui.add_enabled(!others.is_empty(), egui::Button::new("⧉ Clone to another calculator…"));
+                    let r = r.on_disabled_hover_text("Plug in a second calculator to copy everything to it");
+                    if r.clicked() {
+                        self.clone_confirm = others.into_iter().next();
+                    }
                 })
                 .response
-                .on_hover_text("Backup and restore");
+                .on_hover_text("Backup, restore and clone");
             });
             // Tools menu is always open: the log is needed most when something went wrong.
             {
@@ -777,7 +792,7 @@ impl App {
                 .paint_at(ui, img_rect);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let w = 500.0;
+                let w = 580.0;
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 ui.add_enabled_ui(!self.busy, |ui| {
                     if ui.button("📷 Refresh").clicked() {
@@ -795,6 +810,18 @@ impl App {
                             Ok(()) => self.toast(format!("Saved {}", p.display()), false),
                             Err(e) => self.toast(e.to_string(), true),
                         }
+                    }
+                }
+                if ui.button("📋 Copy").on_hover_text("Copy the screenshot to the clipboard").clicked() {
+                    match self.shot_png.as_deref().map(image::load_from_memory) {
+                        Some(Ok(img)) => {
+                            let img = img.to_rgba8();
+                            let size = [img.width() as usize, img.height() as usize];
+                            ui.ctx().copy_image(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
+                            self.toast("Screenshot copied", false);
+                        }
+                        Some(Err(e)) => self.toast(format!("Could not copy: {e}"), true),
+                        None => {}
                     }
                 }
                 ui.toggle_value(&mut self.live, "● Live")
@@ -1056,6 +1083,44 @@ impl App {
             } else if create && !invalid {
                 self.new_dialog = None;
                 self.create_new(&name, kind);
+            }
+        }
+
+        if let Some(target) = self.clone_confirm.clone() {
+            let (mut go, mut cancel) = (false, false);
+            let others: Vec<DeviceInfo> = self
+                .devices
+                .iter()
+                .filter(|d| Some(&d.path) != self.device.as_ref().map(|d| &d.path))
+                .cloned()
+                .collect();
+            let mut chosen = target.clone();
+            let resp = egui::Modal::new(egui::Id::unique("primelink-clone")).show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading("Clone to another calculator");
+                ui.add_space(4.0);
+                ui.label("Everything on this calculator (programs, notes, apps, variables, settings) is copied to:");
+                for d in &others {
+                    let label = format!("{} · {:04x}:{:04x} · {}", d.product.as_deref().unwrap_or("HP Prime"), d.vid, d.pid, d.path);
+                    ui.radio_value(&mut chosen, d.clone(), label);
+                }
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Objects with the same name on the other calculator are replaced. Nothing is deleted there.",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    go = ui.button(RichText::new("⧉ Clone").strong()).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if cancel || resp.should_close() {
+                self.clone_confirm = None;
+            } else if go {
+                self.clone_confirm = None;
+                self.request(Request::CloneTo(chosen));
+            } else {
+                self.clone_confirm = Some(chosen);
             }
         }
 
@@ -1506,6 +1571,7 @@ impl Snapshot {
                 }
                 Some("tools-message") => app.tools.show_tab(tools::Tab::Message),
                 Some("tools-log") => app.tools.show_tab(tools::Tab::Log),
+                Some("clone") => app.clone_confirm = app.devices.get(1).cloned(),
                 Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
                 Some("community") => app.show_community = true,
                 _ => {}

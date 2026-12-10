@@ -27,6 +27,8 @@ pub enum Request {
     Key(u8),
     /// Debug: raw message bytes; `None` expects a reply with a size header.
     Raw { bytes: Vec<u8>, fixed: Option<usize> },
+    /// Copy everything from the current calculator to another connected one, then check it.
+    CloneTo(DeviceInfo),
     /// Show the calculator as a folder (Linux). The worker hands the device to the mount.
     #[cfg(target_os = "linux")]
     Mount(PathBuf),
@@ -36,6 +38,8 @@ pub enum Request {
 
 pub enum Event {
     Connected(DeviceInfo),
+    /// All calculators currently plugged in (for clone).
+    Devices(Vec<DeviceInfo>),
     Disconnected,
     Info(Vec<String>),
     Screenshot(Vec<u8>),
@@ -77,11 +81,24 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
         let mut mount: Option<(PathBuf, fuser::BackgroundSession)> = None;
         #[cfg(not(target_os = "linux"))]
         let mount: Option<(PathBuf, ())> = None;
+        // Second fake calculator (PRIMELINK_FAKE=2), a clone target for testing.
+        let fake2_info = DeviceInfo { path: "fake2".into(), product: Some("fake 2".into()), ..fake_info.clone() };
+        let fake_count = std::env::var("PRIMELINK_FAKE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+        let mut devices: Vec<DeviceInfo> = Vec::new();
         // Last open error, so a persistent failure (e.g. missing udev rule) is reported once.
         let mut last_open_error: Option<String> = None;
         loop {
             // Hot-plug polling (paused while the folder view owns the device).
             if mount.is_none() {
+                let now: Vec<DeviceInfo> = if fake {
+                    if fake_count >= 2 { vec![fake_info.clone(), fake2_info.clone()] } else { vec![fake_info.clone()] }
+                } else {
+                    Calculator::find().unwrap_or_default()
+                };
+                if now != devices {
+                    devices = now.clone();
+                    send(Event::Devices(now.clone()));
+                }
                 if fake {
                     if calc.is_none() {
                         let c = Calculator::with_transport(Box::new(primelink_core::fake::FakeCalc::new()));
@@ -89,7 +106,7 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                         send(Event::Connected(fake_info.clone()));
                     }
                 } else {
-                    let found = Calculator::find().unwrap_or_default();
+                    let found = now;
                     match (&calc, found.first()) {
                         (None, Some(info)) => match Calculator::open(info) {
                             Ok(c) => {
@@ -107,7 +124,8 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                                 }
                             }
                         },
-                        (Some((cur, _)), first) if first.map(|f| &f.path) != Some(&cur.path) => {
+                        // Gone = no longer listed at all (with two calculators the order can change).
+                        (Some((cur, _)), _) if !found.iter().any(|f| f.path == cur.path) => {
                             calc = None;
                             log::info!("disconnected");
                             send(Event::Disconnected);
@@ -161,10 +179,19 @@ pub fn spawn(rx: Receiver<Request>, tx: Sender<Event>, wake: impl Fn() + Send + 
                 _ => {}
             }
 
-            let Some((_, c)) = calc.as_mut() else {
+            let Some((cur, c)) = calc.as_mut() else {
                 send(Event::Error("no calculator connected".into()));
                 continue;
             };
+            if let Request::CloneTo(target) = req {
+                send(Event::Busy(true));
+                if let Err(e) = clone_to(c, &cur.path, &target, fake, &send) {
+                    log::error!("{e}");
+                    send(Event::Error(e.to_string()));
+                }
+                send(Event::Busy(false));
+                continue;
+            }
             send(Event::Busy(true));
             if let Err(e) = handle(c, req, &send) {
                 log::error!("{e}");
@@ -266,6 +293,7 @@ fn describe(r: &Request) -> String {
         Request::Raw { bytes, .. } => format!("raw {} bytes", bytes.len()),
         #[cfg(target_os = "linux")]
         Request::Mount(d) => format!("mount {}", d.display()),
+        Request::CloneTo(d) => format!("clone to {}", d.path),
         #[cfg(target_os = "linux")]
         Request::Unmount => "unmount".into(),
     }
@@ -303,6 +331,25 @@ fn push_all(c: &mut Calculator, files: &[PrimeFile], send: &dyn Fn(Event)) -> pr
         send(Event::Sent(f.clone()));
     }
     verify(c, files, send)
+}
+
+/// Read everything from `c`, send it all to `target`, and check it there.
+fn clone_to(c: &mut Calculator, from: &str, target: &DeviceInfo, fake: bool, send: &dyn Fn(Event)) -> primelink_core::Result<()> {
+    if target.path == from {
+        return Err(primelink_core::Error::File("source and target are the same calculator".into()));
+    }
+    log::info!("clone {from} -> {}", target.path);
+    let files = read_all(c, send)?;
+    let mut dst = if fake {
+        Calculator::with_transport(Box::new(primelink_core::fake::FakeCalc::empty()))
+    } else {
+        Calculator::open(target)?
+    };
+    dst.timeout = Duration::from_secs(15);
+    // Settings first, then everything else, in the order they were read.
+    push_all(&mut dst, &files, send)?;
+    send(Event::Done(format!("Cloned {} to the other calculator, checked", plural(files.len(), "object"))));
+    Ok(())
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -392,6 +439,7 @@ fn handle(c: &mut Calculator, req: Request, send: &dyn Fn(Event)) -> primelink_c
         }
         #[cfg(target_os = "linux")]
         Request::Mount(_) | Request::Unmount => unreachable!("handled by the worker loop"),
+        Request::CloneTo(_) => unreachable!("handled by the worker loop"),
     }
     Ok(())
 }
@@ -428,11 +476,19 @@ mod tests {
     #[test]
     fn worker_flows_against_fake_calculator() {
         // SAFETY: only this test in this binary reads the variable; set before spawning.
-        unsafe { std::env::set_var("PRIMELINK_FAKE", "1") };
+        unsafe { std::env::set_var("PRIMELINK_FAKE", "2") };
         let (req_tx, req_rx) = channel();
         let (ev_tx, ev_rx) = channel();
         spawn(req_rx, ev_tx, || {});
-        assert!(matches!(ev_rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Connected(_)));
+        let mut devices = Vec::new();
+        loop {
+            match ev_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Devices(d) => devices = d,
+                Event::Connected(_) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(devices.len(), 2, "two fake calculators listed");
 
         let tmp = std::env::temp_dir().join(format!("primelink-worker-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -463,6 +519,13 @@ mod tests {
         std::fs::write(&bad, "x").unwrap();
         let ev = run(&req_tx, &ev_rx, Request::Push(vec![bad]));
         assert!(error(&ev).is_some());
+
+        // Clone everything to the second (empty) fake calculator, checked there.
+        let ev = run(&req_tx, &ev_rx, Request::CloneTo(devices[1].clone()));
+        assert!(done(&ev).is_some_and(|d| d.starts_with("Cloned")), "{:?}", error(&ev));
+        // Cloning onto itself is refused.
+        let ev = run(&req_tx, &ev_rx, Request::CloneTo(devices[0].clone()));
+        assert!(error(&ev).is_some_and(|e| e.contains("same calculator")));
 
         std::fs::remove_dir_all(&tmp).unwrap();
     }

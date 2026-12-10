@@ -84,6 +84,15 @@ enum Cmd {
         #[arg(long)]
         fixed: Option<usize>,
     },
+    /// Copy everything from one calculator to another (both plugged in), then check it
+    Clone {
+        /// Target device path, as listed by `primelink devices`
+        #[arg(long)]
+        to: String,
+        /// Source device path (default: the first calculator that isn't the target)
+        #[arg(long)]
+        from: Option<String>,
+    },
     /// Firmware update (not available yet, see docs/FIRMWARE.md)
     Firmware,
     /// Show the calculator as a folder until Ctrl-C (Linux)
@@ -330,6 +339,36 @@ fn run(cli: Cli) -> Result<()> {
             }
             let url = share::share_with_gh(&req)?;
             println!("shared: {url}");
+        }
+        Cmd::Clone { to, from } => {
+            let devs = Calculator::find()?;
+            let target = devs.iter().find(|d| d.path == to).with_context(|| format!("no calculator at {to} (see `primelink devices`)"))?;
+            let source = match &from {
+                Some(f) => devs.iter().find(|d| &d.path == f).with_context(|| format!("no calculator at {f}"))?,
+                None => devs.iter().find(|d| d.path != to).context("plug in the calculator to copy from")?,
+            };
+            if source.path == target.path {
+                bail!("source and target are the same calculator");
+            }
+            let mut src = Calculator::open(source)?;
+            src.timeout = std::time::Duration::from_secs(cli.timeout.max(15));
+            let files = src.backup(|f| eprintln!("  read {}", f.disk_name()))?;
+            drop(src);
+            let mut dst = Calculator::open(target)?;
+            dst.timeout = std::time::Duration::from_secs(cli.timeout.max(15));
+            for f in &files {
+                dst.push(f).with_context(|| format!("sending {}", f.disk_name()))?;
+            }
+            let on_dst = dst.backup(|_| {})?;
+            let missing: Vec<String> = files
+                .iter()
+                .filter(|f| !on_dst.iter().any(|g| g.name == f.name && g.kind == f.kind && g.same_content(f)))
+                .map(|f| f.disk_name())
+                .collect();
+            if !missing.is_empty() {
+                bail!("not confirmed on the target: {}", missing.join(", "));
+            }
+            println!("cloned {} objects from {} to {}, checked", files.len(), source.path, target.path);
         }
         Cmd::Firmware => {
             bail!(
