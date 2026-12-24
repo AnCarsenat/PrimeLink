@@ -72,8 +72,12 @@ install -Dm644 packaging/appimage/primelink.desktop "$APPDIR/usr/share/applicati
 install -Dm644 packaging/appimage/primelink.png "$APPDIR/primelink.png"
 install -Dm644 packaging/appimage/primelink.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/primelink.png"
 ln -s primelink.png "$APPDIR/.DirIcon"
-for f in README.md LICENSE packaging/70-hp-prime.rules; do
+for f in README.md LICENSE packaging/70-hp-prime.rules packaging/71-pr1sme-g2.rules docs/PR1SME.md; do
     install -Dm644 "$f" "$APPDIR/usr/share/doc/primelink/$(basename "$f")"
+done
+# Photos of the Pr1sme G2 guide, once added (docs/pr1sme/photos/README.md).
+for f in docs/pr1sme/photos/*.jpg docs/pr1sme/photos/*.jpeg docs/pr1sme/photos/*.png; do
+    if [ -f "$f" ]; then install -Dm644 "$f" "$APPDIR/usr/share/primelink/pr1sme-photos/$(basename "$f")"; fi
 done
 # Same timestamps every build, so the image is reproducible.
 find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +

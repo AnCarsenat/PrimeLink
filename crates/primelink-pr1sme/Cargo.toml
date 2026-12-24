@@ -1,0 +1,13 @@
+[package]
+name = "primelink-pr1sme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Guided Pr1sme first test on an HP Prime G2 (RAM boot over USB): host checks and the step machine shared by the CLI and the GUI"
+
+[dependencies]
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
