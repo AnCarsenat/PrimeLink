@@ -173,8 +173,9 @@ Bus 003 Device 004: ID 0525:a4a7 Netchip Technology, Inc. Linux-USB Serial Gadge
         );
         fake_dev(&root, "1-2", "15a2", "0080", 1, 9, Some("SE Blank 6ULL"));
         fake_dev(&root, "2-1", "03f0", "2441", 2, 3, None);
-        // An interface folder: no idVendor.
-        std::fs::create_dir_all(root.join("1-2:1.0")).unwrap();
+        // An interface folder: no idVendor (Windows can't name a folder with ':').
+        let iface = if cfg!(windows) { "1-2.1.0" } else { "1-2:1.0" };
+        std::fs::create_dir_all(root.join(iface)).unwrap();
         let d = scan_sysfs(&root);
         assert_eq!(d.len(), 3);
         let sdp = d.iter().find(|d| d.id() == crate::SDP_ID).unwrap();
