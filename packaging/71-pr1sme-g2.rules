@@ -1,0 +1,5 @@
+# Pr1sme on an HP Prime G2, first test (RAM boot): give the logged-in user access, without root,
+# to the i.MX6ULL boot ROM in Serial Download mode (uuu opens it through libusb) and to the USB
+# serial console of U-Boot and Pr1sme's Linux (/dev/ttyACM*). Permissions only.
+SUBSYSTEM=="usb", ATTR{idVendor}=="15a2", ATTR{idProduct}=="0080", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0525", ATTRS{idProduct}=="a4a7", MODE="0660", TAG+="uaccess"
