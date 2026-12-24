@@ -79,6 +79,8 @@ fn resolve(kit: Option<PathBuf>, prisme: Option<PathBuf>) -> Result<(PathBuf, Op
         Some(k) => k,
         None => bail!("no home folder: pass --kit DIR"),
     };
+    // Absolute, so the command shown and the one run don't depend on the report folder.
+    let kit = std::fs::canonicalize(&kit).unwrap_or(kit);
     Ok((kit, prisme.or_else(primelink_pr1sme::env_prisme_repo)))
 }
 

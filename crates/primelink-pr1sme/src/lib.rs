@@ -121,7 +121,7 @@ impl PrismeRepo {
             }
         }
         Ok(Self {
-            root: root.to_path_buf(),
+            root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
         })
     }
 

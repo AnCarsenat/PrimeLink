@@ -89,10 +89,13 @@ impl Host for RealHost {
             .ok_or_else(|| std::io::Error::other("no Pr1sme checkout given (--prisme DIR)"))?;
         // Pr1sme's script does the rest: kit check again, exactly one 15a2:0080, its own typed
         // confirmation, uuu on ramboot.uu (RAM loads and a jump only), then the console.
+        // Absolute paths: the script runs in the report folder.
+        let script = std::fs::canonicalize(script)?;
+        let kit = std::fs::canonicalize(&plan.kit)?;
         let status = std::process::Command::new("bash")
             .arg(script)
             .arg("--kit")
-            .arg(&plan.kit)
+            .arg(kit)
             .current_dir(&plan.report_dir)
             .status()?;
         Ok(Outcome {
