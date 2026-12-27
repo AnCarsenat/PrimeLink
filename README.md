@@ -21,6 +21,7 @@ on Windows and macOS.
 | Simulated calculator for testing (`--fake`, `PRIMELINK_FAKE=1`) | implemented |
 | Community programs: browse/download hpcalc.org and GitHub (`hp-prime` topic), share your own ([docs/COMMUNITY.md](docs/COMMUNITY.md)) | implemented |
 | HP Prime G2 (USB `2441`, 1024-byte reports) | supported in code, not yet tested on hardware |
+| [Pr1sme](https://github.com/AnCarsenat/prisme) on a G2: host checks and guided first test (RAM boot, nothing written), CLI and GUI ([docs/PR1SME.md](docs/PR1SME.md)) | implemented, untested on hardware; Linux |
 
 > **Tested on one real calculator** (USB id `03f0:1541`, current firmware): info, screenshots,
 > full read, sending files with read-back check, folder mount and GUI all work. See
@@ -81,6 +82,8 @@ primelink set-time
 primelink mount ~/HPPrime              # calculator as a folder until Ctrl-C (Linux)
 primelink community list 2048          # programs shared on hpcalc.org and GitHub
 primelink share MyGame.ppl             # publish your program (GitHub repo tagged hp-prime)
+primelink pr1sme check                 # Pr1sme on a G2: read-only checks of this computer
+primelink pr1sme ramboot --dry-run     # the guided first test, with a simulated calculator
 primelink --fake ls                    # any command against a simulated calculator
 primelink -v raw "fa"                  # debug: send hex, dump every USB report
 ```
@@ -93,8 +96,9 @@ crates/primelink-cli    `primelink` binary
 crates/primelink-gui    `primelink-gui` binary (egui); PRIMELINK_FAKE=1 for a simulated calculator
 crates/primelink-fs     FUSE filesystem (Linux)
 crates/primelink-community  hpcalc.org / GitHub browsing, downloads, sharing
+crates/primelink-pr1sme     Pr1sme G2 first test: checks, step machine, report (CLI and GUI)
 docs/                   protocol notes, firmware research, plans
-packaging/              udev rule, AppImage build (build-appimage.sh, appimage/)
+packaging/              udev rules, AppImage build (build-appimage.sh, appimage/)
 ```
 
 ## Documentation
@@ -103,6 +107,7 @@ packaging/              udev rule, AppImage build (build-appimage.sh, appimage/)
 |---|---|
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | USB protocol: framing, CRC, commands, file layout |
 | [docs/COMMUNITY.md](docs/COMMUNITY.md) | Browsing and sharing programs |
+| [docs/PR1SME.md](docs/PR1SME.md) | Pr1sme on a G2: checks and the guided RAM boot |
 | [docs/CK_PARITY.md](docs/CK_PARITY.md) | Connectivity Kit feature checklist |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Firmware update research plan and safety rules |
 | [docs/PLAN.md](docs/PLAN.md) | Roadmap |

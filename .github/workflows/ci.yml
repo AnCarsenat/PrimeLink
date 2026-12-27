@@ -51,7 +51,7 @@ jobs:
           ext=""; [[ "${{ runner.os }}" == "Windows" ]] && ext=".exe"
           cp target/${{ matrix.target }}/release/primelink$ext target/${{ matrix.target }}/release/primelink-gui$ext dist/$name/
           cp README.md dist/$name/
-          [[ "${{ runner.os }}" == "Linux" ]] && cp packaging/70-hp-prime.rules dist/$name/
+          [[ "${{ runner.os }}" == "Linux" ]] && cp packaging/70-hp-prime.rules packaging/71-pr1sme-g2.rules dist/$name/
           cd dist && tar czf $name.tar.gz $name
       - uses: actions/upload-artifact@v4
         with:

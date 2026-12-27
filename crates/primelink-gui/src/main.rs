@@ -2,6 +2,7 @@ mod community;
 mod content;
 mod highlight;
 mod logging;
+mod pr1sme;
 mod tools;
 mod worker;
 
@@ -110,6 +111,8 @@ struct App {
     tools: tools::Tools,
     community: community::Community,
     show_community: bool,
+    pr1sme: pr1sme::Pr1sme,
+    show_pr1sme: bool,
     content: content::Content,
     /// Left panel shows the computer's working folder instead of the calculator.
     show_computer: bool,
@@ -170,6 +173,8 @@ impl App {
             tools: tools::Tools::default(),
             community: community::Community::default(),
             show_community: false,
+            pr1sme: pr1sme::Pr1sme::default(),
+            show_pr1sme: false,
             content: content::Content::new(content_folder),
             show_computer: false,
             shot_format: ScreenshotFormat::default(),
@@ -337,6 +342,7 @@ impl App {
 
     fn open_file(&mut self, f: &PrimeFile) {
         self.show_community = false;
+        self.show_pr1sme = false;
         self.selected = Some((f.name.clone(), f.kind));
         self.editor = f
             .kind
@@ -363,6 +369,7 @@ impl App {
             return;
         };
         self.show_community = false;
+        self.show_pr1sme = false;
         self.selected = Some((f.name.clone(), f.kind));
         self.editor = Some(Editor { file: f, original: text.clone(), text, is_new: false, local: Some(path) });
     }
@@ -594,8 +601,23 @@ impl App {
                 .on_hover_text("Clock, message, key press, raw command, log, folder view");
             }
             let label = if compact { "🌐".to_string() } else { "🌐 Community".to_string() };
-            ui.toggle_value(&mut self.show_community, label)
-                .on_hover_text("Programs shared by others (hpcalc.org, GitHub), and sharing your own");
+            if ui
+                .toggle_value(&mut self.show_community, label)
+                .on_hover_text("Programs shared by others (hpcalc.org, GitHub), and sharing your own")
+                .clicked()
+                && self.show_community
+            {
+                self.show_pr1sme = false;
+            }
+            let label = if compact { "🧪".to_string() } else { "🧪 Pr1sme".to_string() };
+            if ui
+                .toggle_value(&mut self.show_pr1sme, label)
+                .on_hover_text("Pr1sme on an HP Prime G2: checks and the guided first test (RAM boot, nothing written)")
+                .clicked()
+                && self.show_pr1sme
+            {
+                self.show_community = false;
+            }
             ui.add_enabled(false, btn("⚡", "Update firmware")).on_disabled_hover_text(
                 "Update firmware: not available yet, the update protocol is still being reverse engineered",
             );
@@ -1381,7 +1403,9 @@ impl eframe::App for App {
                 }
             });
         egui::CentralPanel::default().show(root, |ui| {
-            if self.show_community {
+            if self.show_pr1sme {
+                self.pr1sme.ui(ui);
+            } else if self.show_community {
                 let can_send = connected && !self.busy && self.mounted.is_none();
                 for a in self.community.ui(ui, can_send) {
                     match a {
@@ -1580,7 +1604,7 @@ fn app_icon() -> egui::IconData {
 /// Debug hook for checking the UI without clicking: `PRIMELINK_UI_SNAPSHOT=out.png` saves a
 /// screenshot of the window once the contents are loaded, then exits. Use with `PRIMELINK_FAKE=1`.
 /// Optional: `PRIMELINK_UI_SELECT=HELLO.ppl` opens a file, `PRIMELINK_UI_EDIT=text` appends text
-/// to it, `PRIMELINK_UI_STATE=new|newfile|info|confirm|toast|filter|tools-raw|tools-message|mounted` opens a dialog or shows a state,
+/// to it, `PRIMELINK_UI_STATE=new|newfile|info|confirm|toast|filter|tools-raw|tools-message|mounted|pr1sme|pr1sme-<step>` opens a dialog or shows a state,
 /// `PRIMELINK_UI_SIZE=WxH` sets the window size.
 struct Snapshot {
     path: String,
@@ -1670,6 +1694,12 @@ impl Snapshot {
                 }
                 Some("mounted") => app.mounted = Some(PathBuf::from("/home/user/HPPrime")),
                 Some("community") => app.show_community = true,
+                Some(s) if s.starts_with("pr1sme") => {
+                    app.show_pr1sme = true;
+                    if let Some(n) = s.strip_prefix("pr1sme-").and_then(|n| n.parse().ok()) {
+                        app.pr1sme.demo(n);
+                    }
+                }
                 _ => {}
             }
         }

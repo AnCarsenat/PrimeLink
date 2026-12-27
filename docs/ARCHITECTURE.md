@@ -8,6 +8,7 @@ PrimeLink/
 ├── crates/
 │   ├── primelink-core/        # library: USB transport + protocol + file formats
 │   ├── primelink-fs/          # library: FUSE filesystem on top of core
+│   ├── primelink-pr1sme/      # library: Pr1sme G2 first test (checks, step machine), see PR1SME.md
 │   ├── primelink-cli/         # binary `primelink`
 │   └── primelink-gui/         # binary `primelink-gui`
 ├── captures/                  # USB dumps used for reverse engineering + tests

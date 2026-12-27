@@ -1,4 +1,5 @@
 mod logging;
+mod pr1sme;
 
 use anyhow::{bail, Context, Result};
 use chrono::{Datelike, Timelike};
@@ -107,6 +108,9 @@ enum Cmd {
     /// Browse and download programs shared on hpcalc.org and GitHub
     #[command(subcommand)]
     Community(CommunityCmd),
+    /// Pr1sme on an HP Prime G2: host checks and the guided first test (RAM boot, nothing written)
+    #[command(subcommand)]
+    Pr1sme(pr1sme::Pr1smeCmd),
     /// Share your programs: creates a public GitHub repository tagged hp-prime
     Share {
         files: Vec<PathBuf>,
@@ -336,6 +340,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("unmounted");
         }
         Cmd::Community(c) => community(c, cli.timeout, cli.fake)?,
+        Cmd::Pr1sme(c) => pr1sme::run(c)?,
         Cmd::Share { files, repo, description, yes } => {
             use primelink_community::share;
             let req = share::ShareRequest {
