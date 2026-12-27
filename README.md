@@ -129,9 +129,8 @@ community browser (search "pledit").
 
 ## Support
 
-PrimeLink is free and open source, made in free time. If it saves you time, you can support the
-work on Ko-fi: <https://ko-fi.com/ancar>. Sponsoring helps keep it maintained across Linux,
-Windows and macOS and pays for test hardware.
+PrimeLink is free and open source, built in my free time. If it is useful to you, you can support
+the work on Ko-fi: <https://ko-fi.com/ancar>.
 
 ## License
 
