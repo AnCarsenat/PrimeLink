@@ -210,6 +210,10 @@ impl Wizard {
         }
         use Step::*;
         match (self.step, input) {
+            // After the load, quitting only closes the wizard: the files were sent (to RAM only).
+            (RamBoot | Report | ReturnToHpOs, Input::Cancel) => {
+                self.cancel("closed; only the calculator's RAM was loaded (RESET brings back HP OS)")
+            }
             (_, Input::Cancel) => self.cancel("cancelled; nothing was sent to the calculator"),
             (Prepare, Input::Continue) => self.go(Risks),
             (Risks, Input::Continue) => self.go(OpenCase),
@@ -286,7 +290,7 @@ impl Wizard {
                     "• Charge the battery to at least 50 % in HP OS (the test runs on battery).",
                     "• Use a good USB data cable, plugged straight into this computer (no hub).",
                     "• Back up your calculator first, to be safe: primelink backup -o ~/prime-backup",
-                    "• The screen stays dark during the test: everything happens in this terminal.",
+                    "• About 3 s after Linux starts, the Pr1sme launcher appears on the screen; the console opens here.",
                 ]);
                 if c.kit.ok() {
                     p.lines.push(format!(
@@ -878,5 +882,20 @@ mod tests {
         let w = run(Wizard::new(c).unwrap(), &mut host, &mut io, None);
         assert!(w.cancelled().is_some());
         assert_eq!(host.polls, 0);
+    }
+
+    #[test]
+    fn quitting_after_the_load_does_not_say_nothing_was_sent() {
+        let mut w = Wizard::new(ctx("wiz-quit-late", false)).unwrap();
+        w.step = Step::ReturnToHpOs;
+        match w.handle(Input::Cancel) {
+            Event::Cancelled(why) => assert!(why.contains("RAM was loaded"), "{why}"),
+            e => panic!("{e:?}"),
+        }
+        let mut w = Wizard::new(ctx("wiz-quit-early", false)).unwrap();
+        match w.handle(Input::Cancel) {
+            Event::Cancelled(why) => assert!(why.contains("nothing was sent"), "{why}"),
+            e => panic!("{e:?}"),
+        }
     }
 }

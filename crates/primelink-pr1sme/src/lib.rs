@@ -36,7 +36,8 @@ pub const HP_G2_ID: (u16, u16) = (0x03f0, 0x2441);
 
 /// Source photo of the BOOT_MODE1 pad (zephray, prinux; Pr1sme `docs/HARDWARE.md` §1). Linked,
 /// never copied into the repository.
-pub const SDP_PHOTO_URL: &str = "https://www.zephray.me/uploads/blog/2019/1565879188956-sdp-mode.jpg";
+pub const SDP_PHOTO_URL: &str =
+    "https://www.zephray.me/uploads/blog/2019/1565879188956-sdp-mode.jpg";
 /// Where reports go.
 pub const ISSUES_URL: &str = "https://github.com/AnCarsenat/prisme/issues/new";
 pub const GUIDE_URL: &str =
