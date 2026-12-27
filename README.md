@@ -127,6 +127,12 @@ community browser (search "pledit").
   partially decoded the Prime's USB protocol (2013-2014). Main reference for this project.
 - HP Museum forum threads on Prime connectivity.
 
+## Support
+
+PrimeLink is free and open source, made in free time. If it saves you time, you can support the
+work on Ko-fi: <https://ko-fi.com/ancar>. Sponsoring helps keep it maintained across Linux,
+Windows and macOS and pays for test hardware.
+
 ## License
 
 GPL-3.0-or-later. Protocol knowledge comes from libhpcalcs (GPL-2.0-or-later); code is a fresh Rust implementation.
